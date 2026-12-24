@@ -1,0 +1,38 @@
+# Toris Asset Doctor
+
+这是一个离线 Rust 命令行工具，用于在游戏或应用发布前检查 PNG 资源的基本尺寸和路径问题。不会改动原始图片，也不需要账号、API 密钥或上传文件。
+
+[English](../README.md) · [한국어](README.ko.md) · [日本語](README.ja.md) · 简体中文 · [Français](README.fr.md)
+
+## 1. 先运行示例
+
+需要 [Rust 和 Cargo](https://rustup.rs/) 1.85 或更高版本，以及可用的本地链接器。在源码中包含 `Cargo.toml` 的目录打开终端并执行：
+
+```sh
+cargo run --locked --offline -- scan examples/demo/clean
+cargo run --locked --offline -- scan examples/demo/oversized
+```
+
+第一个目录包含两张正常的 PNG 示例，退出码应为 0。第二个目录包含一张 4097 × 8 的 PNG，将产生尺寸警告并返回退出码 1。
+
+## 2. 安装并检查自己的资源
+
+```sh
+cargo install --path . --locked --offline
+toris-asset-doctor --version
+toris-asset-doctor scan examples/demo/clean
+toris-asset-doctor scan "My Game/Assets"
+toris-asset-doctor scan "My Game/Assets" --json
+```
+
+将 `"My Game/Assets"` 替换为实际的资源目录。这里提供从源码安装的方法。
+
+如果资源位于另一个项目，请指定实际绝对路径，或者在该项目中打开终端并扫描 `./Assets`。根路径中包含 `..`、符号链接或重解析点时会被拒绝。
+
+## 3. 检查范围
+
+检查 PNG 文件签名和 IHDR 头部、任一尺寸超过 4096px、文件大小超过 8MiB，以及仅 ASCII 字母大小写不同的相同相对路径。退出码 0 表示无发现，1 表示有发现，2 表示扫描不完整或用法错误。
+
+默认及最大上限为 20,000 个目录项、深度 32。不会跟随静态符号链接或重解析点。不对完整像素进行解码或 CRC 验证，不判断重复图片，也不验证其他格式或应用商店审核标准。请仅用于可信且扫描期间不会发生变化的目录。
+
+更多选项和检查规则请参阅[英文指南](../README.md)。[贡献指南](../CONTRIBUTING.md) · [MIT 许可证](../LICENSE)

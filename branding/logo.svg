@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" width="96" height="96" role="img" aria-labelledby="title desc">
+  <title id="title">Toris Asset Doctor</title>
+  <desc id="desc">A teal pixel landscape inspected by a magnifying glass with a checkmark.</desc>
+  <rect x="2" y="2" width="92" height="92" rx="19" fill="#142b37"/>
+  <rect x="2.5" y="2.5" width="91" height="91" rx="18.5" stroke="#4e7986" fill="none"/>
+  <path d="M17 19h46v46H17z" fill="#244a58" stroke="#83e5d5" stroke-width="2" stroke-linejoin="round"/>
+  <path fill="#fbd18c" d="M23 25h8v8h-8z"/>
+  <path fill="#83e5d5" d="M19 53h8v-8h8v-8h8v8h8v8h10v10H19z"/>
+  <path fill="#4da8a4" d="M19 58h8v-5h8v-8h8v8h8v5h10v5H19z"/>
+  <circle cx="65" cy="62" r="17" fill="#142b37" stroke="#f7faf9" stroke-width="3.5"/>
+  <path d="M77 74l10 10" stroke="#f7faf9" stroke-width="5.5" stroke-linecap="round"/>
+  <path d="M57 62l5 5 11-12" stroke="#83e5d5" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+</svg>

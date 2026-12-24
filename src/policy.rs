@@ -1,0 +1,191 @@
+//! Advisory review budgets and portable-name checks for scanned PNG assets.
+//! These budgets are not device limits and do not predict importer support.
+
+use crate::model::{Asset, Issue};
+
+const EDGE_BUDGET_PX: u32 = 4096;
+const FILE_BUDGET_BYTES: u64 = 8 * 1024 * 1024;
+
+/// Return warnings in path, code, then message order, independent of traversal order.
+/// Paths are slash-separated, UTF-8 and relative to the scan root.
+pub fn evaluate(assets: &[Asset]) -> Vec<Issue> {
+    let mut issues = Vec::new();
+    let mut names = Vec::with_capacity(assets.len());
+    for asset in assets {
+        if asset.width > EDGE_BUDGET_PX || asset.height > EDGE_BUDGET_PX {
+            issues.push(Issue::warning(
+                "PNG_DIMENSION_LARGE",
+                &asset.path,
+                format!(
+                    "PNG is {} x {} px. Check your target texture budget for sides over {} px.",
+                    asset.width, asset.height, EDGE_BUDGET_PX
+                ),
+            ));
+        }
+        if asset.bytes > FILE_BUDGET_BYTES {
+            issues.push(Issue::warning(
+                "PNG_FILE_LARGE",
+                &asset.path,
+                format!(
+                    "PNG is {} bytes on disk. Review files over 8 MiB for download or package size.",
+                    asset.bytes
+                ),
+            ));
+        }
+        names.push((asset.path.to_ascii_lowercase(), asset.path.as_str()));
+    }
+
+    // Sort each distinct spelling once. A large collision group costs one warning
+    // per path, not one per pair. Non-ASCII letters are deliberately not folded.
+    names.sort_unstable();
+    names.dedup();
+    for group in names.chunk_by(|left, right| left.0 == right.0) {
+        if group.len() > 1 {
+            for &(_, path) in group {
+                // Give each file one real, distinct peer even when the group is
+                // large. Debug quoting keeps newlines and quotes unambiguous.
+                let peer = if path == group[0].1 {
+                    group[1].1
+                } else {
+                    group[0].1
+                };
+                let message = format!(
+                    "{} relative PNG paths match when ASCII letter case is ignored. One matching path is {peer:?}. Rename a file or folder so the paths differ by more than case.",
+                    group.len(),
+                );
+                issues.push(Issue::warning("PNG_PATH_CASE_COLLISION", path, message));
+            }
+        }
+    }
+    issues.sort_unstable_by(|left, right| {
+        (&left.path, left.code, &left.message).cmp(&(&right.path, right.code, &right.message))
+    });
+    issues
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Severity;
+
+    fn asset(path: &str, width: u32, height: u32, bytes: u64) -> Asset {
+        Asset {
+            path: path.into(),
+            width,
+            height,
+            bytes,
+        }
+    }
+
+    #[test]
+    fn budgets_are_strictly_greater_and_accept_non_square_non_power_of_two() {
+        let issues = evaluate(&[
+            asset("a.png", 4096, 37, FILE_BUDGET_BYTES),
+            asset("b.png", 3, 4095, FILE_BUDGET_BYTES - 1),
+            asset("c.png", 4097, 2, 64),
+            asset("d.png", 1, 4097, 64),
+            asset("e.png", 4097, 4098, FILE_BUDGET_BYTES + 1),
+            asset("f.png", 13, 7, FILE_BUDGET_BYTES + 1),
+        ]);
+        let pairs: Vec<_> = issues.iter().map(|i| (i.path.as_str(), i.code)).collect();
+        assert_eq!(
+            pairs,
+            [
+                ("c.png", "PNG_DIMENSION_LARGE"),
+                ("d.png", "PNG_DIMENSION_LARGE"),
+                ("e.png", "PNG_DIMENSION_LARGE"),
+                ("e.png", "PNG_FILE_LARGE"),
+                ("f.png", "PNG_FILE_LARGE"),
+            ]
+        );
+        assert!(issues
+            .iter()
+            .all(|i| matches!(i.severity, Severity::Warning)));
+        assert!(issues[0].message.contains("4097 x 2"));
+        assert!(issues[3].message.contains("8388609 bytes on disk"));
+    }
+
+    #[test]
+    fn ascii_fold_uses_the_entire_path_and_warns_each_distinct_spelling_once() {
+        let inputs = [
+            "UI/Hero.png",
+            "ui/hero.PNG",
+            "UI/Hero.png",
+            "uI/HERO.png",
+            "map/hero.png",
+            "other/hero.png",
+            "UI/map.png",
+            "ui/portrait.png",
+            "É.png",
+            "é.png",
+            "e\u{301}.png",
+            "한글/hero.png",
+        ];
+        let mut assets: Vec<_> = inputs.iter().map(|p| asset(p, 96, 31, 96)).collect();
+        let before = evaluate(&assets);
+        assets.reverse();
+        let after = evaluate(&assets);
+        let rows = |items: &[Issue]| -> Vec<(String, &'static str, String)> {
+            items
+                .iter()
+                .map(|i| (i.path.clone(), i.code, i.message.clone()))
+                .collect()
+        };
+        assert_eq!(rows(&before), rows(&after));
+        assert_eq!(
+            before.iter().map(|i| i.path.as_str()).collect::<Vec<_>>(),
+            ["UI/Hero.png", "uI/HERO.png", "ui/hero.PNG"]
+        );
+        assert!(before.iter().all(|i| i.code == "PNG_PATH_CASE_COLLISION"
+            && i.message.starts_with("3 relative PNG paths")));
+        let peers = ["uI/HERO.png", "UI/Hero.png", "UI/Hero.png"];
+        for (issue, peer) in before.iter().zip(peers) {
+            assert_ne!(issue.path, peer);
+            assert!(issue
+                .message
+                .contains(&format!("One matching path is {peer:?}.")));
+            assert!(!issue.message.contains(&format!("{:?}", issue.path)));
+        }
+    }
+
+    #[test]
+    fn many_case_variants_generate_linear_not_pairwise_output() {
+        let make_name = |bits: usize| {
+            let mut s: String = (0..10)
+                .map(|i| if bits & (1 << i) == 0 { 'A' } else { 'a' })
+                .collect();
+            s.push_str(".png");
+            s
+        };
+        let assets: Vec<_> = (0..1024)
+            .rev()
+            .map(|n| asset(&make_name(n), 1, 1, 67))
+            .collect();
+        let issues = evaluate(&assets);
+        assert_eq!(issues.len(), assets.len());
+        assert!(issues
+            .iter()
+            .all(|i| i.message.starts_with("1024 relative PNG paths") && i.message.len() < 200));
+        assert_eq!(issues.first().unwrap().path, "AAAAAAAAAA.png");
+        assert_eq!(issues.last().unwrap().path, "aaaaaaaaaa.png");
+    }
+
+    #[test]
+    fn peer_names_with_control_characters_are_quoted_on_a_single_line() {
+        let assets = [
+            asset("art/\"A\nB.png", 1, 1, 67),
+            asset("art/\"a\nb.PNG", 1, 1, 67),
+        ];
+        let issues = evaluate(&assets);
+        assert_eq!(issues.len(), 2);
+        for (issue, peer) in issues.iter().zip(assets.iter().rev()) {
+            assert!(issue.message.contains(&format!("{:?}", peer.path)));
+            assert!(!issue.message.contains('\n'));
+        }
+    }
+
+    #[test]
+    fn empty_input_has_no_issues() {
+        assert!(evaluate(&[]).is_empty());
+    }
+}

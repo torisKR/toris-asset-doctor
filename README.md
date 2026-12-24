@@ -1,0 +1,93 @@
+<p align="center"><img src="branding/logo.svg" width="88" height="88" alt="Toris Asset Doctor logo"></p>
+
+# Toris Asset Doctor
+
+**Spot costly PNG mistakes before your game or app ships.** A small, offline Rust command-line tool that inventories PNG assets and flags common portability and asset-budget problems, without changing your artwork.
+
+English · [한국어](docs/README.ko.md) · [日本語](docs/README.ja.md) · [简体中文](docs/README.zh-CN.md) · [Français](docs/README.fr.md)
+
+Rust 1.85+ · MIT · No third-party Rust dependencies
+
+## Try it on sample artwork first
+
+You need [Rust and Cargo](https://rustup.rs/) 1.85 or newer and a working native linker. In a terminal opened at the source checkout (the directory containing `Cargo.toml`):
+
+```sh
+cargo run --locked --offline -- scan examples/demo/clean
+cargo run --locked --offline -- scan examples/demo/oversized
+```
+
+The first folder contains two intentionally small, valid PNGs. It should finish with exit code **0**. The second contains a 4097 × 8 PNG, which should trigger a dimension warning and exit **1**. Both examples are original synthetic images included in this project. They are not production artwork.
+
+Actual report for the second example (exit code 1):
+
+```text
+Toris Asset Doctor | local PNG preflight
+Checked 1 directory entries; 1 PNG metadata record(s).
+warning [PNG_DIMENSION_LARGE] banner.png: PNG is 4097 x 8 px. Check your target texture budget for sides over 4096 px.
+0 error(s), 1 warning(s). Review the files and run the check again.
+Use --json for per-file dimensions and byte sizes.
+Read-only check; no files changed. This is not a full image decoder.
+```
+
+## Install from source, then scan your own assets
+
+From the same source checkout:
+
+```sh
+cargo install --path . --locked --offline
+toris-asset-doctor --version
+toris-asset-doctor scan examples/demo/clean
+toris-asset-doctor scan "My Game/Assets"
+```
+
+Replace `"My Game/Assets"` with the real folder path. Quotes keep paths containing spaces together. If the folder is in another project, use its real absolute path, or open a terminal in that project and scan `./Assets`. Parent traversal (`..`) and root paths that contain a symbolic link or reparse point are intentionally rejected. If the installed command is not found, open a new terminal and make sure Cargo's binary directory (normally `.cargo/bin` in your home folder) is on your PATH. You can also keep using `cargo run --locked --offline -- scan ...` directly from the checkout.
+
+The scan is local and read-only. There is no account, API key, upload, project setup or automatic asset rewrite. Source installation is the available method described here; published binaries and package-manager channels are not assumed.
+
+## What gets checked?
+
+| Finding | What it means | What to do |
+| --- | --- | --- |
+| `PNG_HEADER_INVALID` | The file named `.png` does not have the expected PNG signature and IHDR header fields. | Re-export from the original asset and check it in your image editor. |
+| `PNG_DIMENSION_LARGE` | Either dimension exceeds 4,096 pixels. | Check the target platform's texture limits; consider splitting or resizing only if appropriate. |
+| `PNG_FILE_LARGE` | The file exceeds 8 MiB (8,388,608 bytes) on disk. | Review the project's storage/download budget and compression choices. |
+| `PNG_PATH_CASE_COLLISION` | Distinct relative PNG paths are equal after ASCII case folding. | Rename conflicting paths to avoid problems when moving to case-insensitive filesystems. |
+
+Thresholds are advisory, not platform certification. Exactly 4,096 pixels and exactly 8 MiB do not trigger these warnings. A file may have more than one finding. Mixed-case path collisions can only be detected when both files actually coexist in the scanned tree. They are not checked against the Git index or by Unicode normalization; a case-sensitive working tree or CI can expose such conflicts before someone checks out the assets on a case-insensitive filesystem.
+
+Every recognized PNG in the inventory has a relative path, width, height and file size. The tool inspects PNG headers, not complete images: it does not decompress pixels, verify PNG CRCs, detect duplicate image content, calculate GPU memory, validate sprite grids or certify app-store submission requirements. JPEG, WebP, SVG and other formats are not checked in this version.
+
+## Use in a project or CI
+
+```sh
+toris-asset-doctor scan "My Game/Assets" --json
+toris-asset-doctor scan "My Game/Assets" --max-entries 5000 --max-depth 16
+toris-asset-doctor --help
+```
+
+The normal output is for people; `--json` produces a machine-readable report (schema version 1) containing the scan's completeness flag, entry count, asset inventory and findings. Redirect it to a report file only if you choose to do so.
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | Scan completed without findings. |
+| 1 | Scan completed with one or more findings. |
+| 2 | Scan incomplete, root could not be read, invalid usage, or report output failure. |
+
+Check the PNG count as well as the exit code: a folder with no matching PNGs can also exit 0. When used as a CI step, exit 1 deliberately marks that step unsuccessful. Review the findings against your project's actual needs. Treat exit 2 as incomplete or invalid, not as a clean scan.
+
+### Scan scope and safety
+
+- Recursively checks regular files with a case-insensitive `.png` extension. The following directory names are skipped (exact case): `.git`, `.hg`, `.svn`, `node_modules`, `target`, `build`, `dist`, `.gradle`, `.dart_tool`, `DerivedData`, `.next`, `.godot`, `Pods`, `.expo`.
+- No static symbolic links or reparse points are followed; links anywhere in the supplied root path are rejected. Skipped links and non-regular PNG entries can themselves produce findings.
+- The default and maximum limits are 20,000 directory entries and a depth of 32 (the scan root is depth 0). The two limit options can lower these caps; for larger repositories, scan smaller asset subfolders separately. Entry/read/path/depth failures can make results incomplete.
+- File paths in the report are relative to the scan root. Use a trusted, quiescent folder. This is not a sandbox for folders being maliciously changed while a scan is in progress.
+- The header check is deliberately lightweight. Use your normal image decoder, engine import process and platform-specific validation for deeper checks.
+
+## Included examples and contributing
+
+All demo PNGs are generated locally by [the example generator](examples/make_demo.py), which only needs Python 3 if you want to regenerate them. Running the CLI does **not** require Python.
+
+See [CONTRIBUTING](CONTRIBUTING.md) for development, tests and issue reports.
+
+Licensed under [MIT](LICENSE). Original logo and synthetic demo files are included under the same license.
