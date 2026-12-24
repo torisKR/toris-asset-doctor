@@ -106,7 +106,99 @@ fn path(out: &mut impl Write, value: &str) -> io::Result<()> {
             value
         },
     )?;
-    write!(out, "</code>")
+    write!(out, "</code>")?;
+    path_note(out, value)
+}
+
+// Only these two ambiguities get a note. Other Unicode spacing/shaping and
+// ordinary interior spaces are intentionally untouched. Component positions
+// count the original Unicode scalar values (not rendered glyphs/UTF-16 units).
+fn path_note(out: &mut impl Write, value: &str) -> io::Result<()> {
+    let mut opened = false;
+    for (index, component) in value.split('/').enumerate() {
+        let leading = component.bytes().take_while(|&b| b == b' ').count();
+        let trailing = component.bytes().rev().take_while(|&b| b == b' ').count();
+        let zero_width = component.chars().filter(|&c| c == '\u{200b}').count();
+        if leading == 0 && trailing == 0 && zero_width == 0 {
+            continue;
+        }
+        if opened {
+            write!(out, "; ")?;
+        } else {
+            write!(
+                out,
+                r#"<p class="hint path-note"><strong>Path note:</strong> "#
+            )?;
+            opened = true;
+        }
+        write!(out, "component {}: ", index + 1)?;
+        let space_word = |count| if count == 1 { "space" } else { "spaces" };
+        if leading != 0 && leading == component.len() {
+            // An all-space component has coincident leading and trailing
+            // runs. Count it once, without losing the literal path.
+            write!(
+                out,
+                "entire component is {leading} ASCII {} (U+0020)",
+                space_word(leading)
+            )?;
+        } else {
+            if leading != 0 {
+                write!(
+                    out,
+                    "{leading} leading ASCII {} (U+0020)",
+                    space_word(leading)
+                )?;
+            }
+            if trailing != 0 {
+                if leading != 0 {
+                    write!(out, ", ")?;
+                }
+                write!(
+                    out,
+                    "{trailing} trailing ASCII {} (U+0020)",
+                    space_word(trailing)
+                )?;
+            }
+        }
+        if zero_width != 0 {
+            if leading != 0 || trailing != 0 {
+                write!(out, ", ")?;
+            }
+            write!(
+                out,
+                "{zero_width} zero-width {} (U+200B) at 1-based scalar position{} ",
+                space_word(zero_width),
+                if zero_width == 1 { "" } else { "s" }
+            )?;
+            // Stream consecutive positions as ranges: no vector of positions,
+            // no rescans per character, and no untrusted path text in the note.
+            let mut positions = component
+                .chars()
+                .enumerate()
+                .filter_map(|(i, c)| (c == '\u{200b}').then_some(i + 1))
+                .peekable();
+            let mut first = true;
+            while let Some(start) = positions.next() {
+                let mut end = start;
+                while positions.peek() == Some(&(end + 1)) {
+                    end += 1;
+                    let _ = positions.next();
+                }
+                if !first {
+                    write!(out, ", ")?;
+                }
+                write!(out, "{start}")?;
+                if end != start {
+                    write!(out, "–{end}")?;
+                }
+                first = false;
+            }
+        }
+    }
+    if opened {
+        write!(out, "</p>")?;
+    }
+    Ok(())
 }
 
 fn metric(out: &mut impl Write, class: &str, label: &str, count: usize) -> io::Result<()> {
@@ -323,6 +415,44 @@ mod tests {
             String::from_utf8(bytes).unwrap(),
             "&lt;svg onload=&quot;x&quot;&gt;&#39;&amp;\\n\\u{85}\\u{202e}\\u{feff}한글"
         );
+    }
+
+    #[test]
+    fn path_note_counts_component_edges_and_raw_scalar_position_runs() {
+        let input = "  / \u{200b}🦊\u{200b}\u{200b} /hero.png";
+        let mut bytes = Vec::new();
+        path(&mut bytes, input).unwrap();
+        let html = String::from_utf8(bytes).unwrap();
+        assert_eq!(
+            html,
+            format!(
+                r#"<code class="path" dir="ltr">{input}</code><p class="hint path-note"><strong>Path note:</strong> component 1: entire component is 2 ASCII spaces (U+0020); component 2: 1 leading ASCII space (U+0020), 1 trailing ASCII space (U+0020), 3 zero-width spaces (U+200B) at 1-based scalar positions 2, 4–5</p>"#
+            )
+        );
+
+        // Many adjacent zero-width spaces use one positional range, never a
+        // collected vector of every position in the original path.
+        let long = format!("a{}z.png", "\u{200b}".repeat(4096));
+        let mut bytes = Vec::new();
+        path_note(&mut bytes, &long).unwrap();
+        let note = String::from_utf8(bytes).unwrap();
+        assert!(note.contains("4096 zero-width spaces (U+200B) at 1-based scalar positions 2–4097"));
+        assert!(note.len() < 200);
+
+        for input in [
+            "",
+            "ordinary two words.png",
+            "\u{a0}nb\u{a0}.png",
+            "👩\u{200d}💻.png",
+            "فارسی\u{200c}نام.png",
+            "x\u{301}.png",
+            "✦\u{fe0f}.png",
+            "b\u{feff}om.png",
+        ] {
+            let mut bytes = Vec::new();
+            path_note(&mut bytes, input).unwrap();
+            assert!(bytes.is_empty(), "{input:?}");
+        }
     }
 
     #[test]
