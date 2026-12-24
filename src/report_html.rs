@@ -61,9 +61,16 @@ th{color:var(--muted);font-size:.84rem}.metadata-value,th:last-child{text-align:
 @media(max-width:470px){.metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.hero,.panel,.notes{border-radius:8px}.jump a{flex:1 1 104px;justify-content:center}.inventory-content{padding:0 4px}th,td{padding:7px 4px;font-size:.82rem}col.metadata{width:46%}}
 </style></head><body><main>
 <header class="hero" aria-labelledby="report-title">
-<p class="eyebrow">TORIS / ASSET DOCTOR · LOCAL PNG PREFLIGHT</p>
+"#;
+
+const HEADER_END: &str = r#"<p class="eyebrow">TORIS / ASSET DOCTOR · LOCAL PNG PREFLIGHT</p>
 <h1 id="report-title">Asset Doctor report</h1>
 <p class="lead">Review PNG metadata and portability or budget findings before your app or game ships.</p>
+"#;
+
+const HEADER_END_MIXED: &str = r#"<p class="eyebrow">TORIS / ASSET DOCTOR · LOCAL PNG/JPEG PREFLIGHT</p>
+<h1 id="report-title">Asset Doctor report</h1>
+<p class="lead">Review PNG/JPEG header metadata and portability or budget findings before your app or game ships.</p>
 "#;
 
 // Use the same terminal-control handling as text/JSON, plus invisible legacy
@@ -160,7 +167,15 @@ pub(crate) fn write_html(out: &mut impl Write, report: &ScanReport) -> io::Resul
         .filter(|issue| issue.severity == Severity::Warning)
         .count();
     let errors = report.issues.len() - warnings;
-    let (status_class, status, explanation) = if !report.complete {
+    let scope = if report.include_jpeg {
+        "PNG/JPEG"
+    } else {
+        "PNG"
+    };
+    let (status_class, status, explanation) = if !report.complete && report.include_jpeg {
+        ("error", "INCOMPLETE · scan could not finish (exit 2)",
+         "The entries, findings and PNG/JPEG metadata below describe only the observed subset. Resolve the incomplete checks before relying on this report.")
+    } else if !report.complete {
         ("error", "INCOMPLETE · scan could not finish (exit 2)",
          "The entries, findings and PNG metadata below describe only the observed subset. Resolve the incomplete checks before relying on this report.")
     } else if !report.issues.is_empty() {
@@ -169,6 +184,9 @@ pub(crate) fn write_html(out: &mut impl Write, report: &ScanReport) -> io::Resul
             "FINDINGS · review required (exit 1)",
             "Review the findings against your project's needs and rerun the check.",
         )
+    } else if report.assets.is_empty() && report.include_jpeg {
+        ("empty", "COMPLETE · no PNG/JPEG metadata records (exit 0)",
+         "No findings, but no PNG/JPEG metadata records were found. Choose your asset folder if you meant to check PNG or JPEG files.")
     } else if report.assets.is_empty() {
         ("empty", "COMPLETE · no PNG metadata records (exit 0)",
          "No findings, but no PNG metadata records were found. Choose your asset folder if you meant to check PNG files.")
@@ -180,12 +198,30 @@ pub(crate) fn write_html(out: &mut impl Write, report: &ScanReport) -> io::Resul
         )
     };
     write!(out, "{HEADER}")?;
+    write!(
+        out,
+        "{}",
+        if report.include_jpeg {
+            HEADER_END_MIXED
+        } else {
+            HEADER_END
+        }
+    )?;
     writeln!(
         out,
         r#"<p class="status {status_class}" id="scan-status">{status}</p><p class="scope">{explanation}</p><dl class="metrics">"#
     )?;
     metric(out, "", "Directory entries checked", report.entries_seen)?;
-    metric(out, "", "PNG metadata records", report.assets.len())?;
+    metric(
+        out,
+        "",
+        if report.include_jpeg {
+            "PNG/JPEG metadata records"
+        } else {
+            "PNG metadata records"
+        },
+        report.assets.len(),
+    )?;
     metric(
         out,
         if errors == 0 { "" } else { "error" },
@@ -200,7 +236,7 @@ pub(crate) fn write_html(out: &mut impl Write, report: &ScanReport) -> io::Resul
     )?;
     writeln!(
         out,
-        r##"</dl><nav class="jump" aria-label="Report sections"><a href="#error-findings">Errors ({errors})</a><a href="#warning-findings">Warnings ({warnings})</a><a href="#inventory">PNG inventory ({})</a></nav></header>"##,
+        r##"</dl><nav class="jump" aria-label="Report sections"><a href="#error-findings">Errors ({errors})</a><a href="#warning-findings">Warnings ({warnings})</a><a href="#inventory">{scope} inventory ({})</a></nav></header>"##,
         report.assets.len()
     )?;
     writeln!(
@@ -209,10 +245,17 @@ pub(crate) fn write_html(out: &mut impl Write, report: &ScanReport) -> io::Resul
     )?;
     group(out, report, Severity::Error, errors)?;
     group(out, report, Severity::Warning, warnings)?;
-    writeln!(
-        out,
-        r#"</section><section class="panel" id="inventory" aria-labelledby="inventory-title"><h2 id="inventory-title">PNG metadata inventory</h2><p class="hint" id="inventory-hint">Only successfully read PNG headers, ordered by relative path. Sizes are file metadata bytes, not decoded memory."#
-    )?;
+    if report.include_jpeg {
+        writeln!(
+            out,
+            r#"</section><section class="panel" id="inventory" aria-labelledby="inventory-title"><h2 id="inventory-title">PNG/JPEG metadata inventory</h2><p class="hint" id="inventory-hint">Only successfully read PNG and JPEG headers, ordered by relative path. Dimensions are encoded; EXIF orientation is not applied. Sizes are file metadata bytes, not decoded memory."#
+        )?;
+    } else {
+        writeln!(
+            out,
+            r#"</section><section class="panel" id="inventory" aria-labelledby="inventory-title"><h2 id="inventory-title">PNG metadata inventory</h2><p class="hint" id="inventory-hint">Only successfully read PNG headers, ordered by relative path. Sizes are file metadata bytes, not decoded memory."#
+        )?;
+    }
     if !report.complete {
         write!(out, " Observed subset only — the scan was incomplete.")?;
     }
@@ -220,16 +263,28 @@ pub(crate) fn write_html(out: &mut impl Write, report: &ScanReport) -> io::Resul
     if report.assets.is_empty() {
         writeln!(
             out,
-            r#"<p class="empty-note">No PNG metadata records in this report.</p>"#
+            r#"<p class="empty-note">No {scope} metadata records in this report.</p>"#
         )?;
     } else {
+        let (path_label, size_label) = if report.include_jpeg {
+            ("Format / relative path", "Encoded width × height / bytes")
+        } else {
+            ("Relative path", "Width × height / bytes")
+        };
         writeln!(
             out,
-            r#"<details class="inventory-details" open><summary>Metadata records ({})</summary><div class="inventory-content"><table aria-labelledby="inventory-title" aria-describedby="inventory-hint"><colgroup><col><col class="metadata"></colgroup><thead><tr><th scope="col">Relative path</th><th scope="col">Width × height / bytes</th></tr></thead><tbody>"#,
+            r#"<details class="inventory-details" open><summary>Metadata records ({})</summary><div class="inventory-content"><table aria-labelledby="inventory-title" aria-describedby="inventory-hint"><colgroup><col><col class="metadata"></colgroup><thead><tr><th scope="col">{path_label}</th><th scope="col">{size_label}</th></tr></thead><tbody>"#,
             report.assets.len()
         )?;
         for asset in &report.assets {
             write!(out, "<tr><td>")?;
+            if report.include_jpeg {
+                write!(
+                    out,
+                    r#"<span class="badge format">{}</span>"#,
+                    asset.format.label()
+                )?;
+            }
             path(out, &asset.path)?;
             writeln!(
                 out,
@@ -239,10 +294,15 @@ pub(crate) fn write_html(out: &mut impl Write, report: &ScanReport) -> io::Resul
         }
         writeln!(out, "</tbody></table></div></details>")?;
     }
+    let note = if report.include_jpeg {
+        "PNG/JPEG header and metadata checks only; no complete pixel decoding, EXIF orientation, CRC validation, GPU memory estimate or platform certification."
+    } else {
+        "PNG header and metadata checks only; no complete pixel decoding, GPU memory estimate or platform certification."
+    };
     writeln!(
         out,
         r#"</section>
-<footer class="notes"><p><strong>Scope:</strong> PNG header and metadata checks only; no complete pixel decoding, GPU memory estimate or platform certification. Paths are relative to the scan root. Control characters are shown as escapes. This report is static and does not load or embed artwork, connect to a service, or write files.</p></footer>
+<footer class="notes"><p><strong>Scope:</strong> {note} Paths are relative to the scan root. Control characters are shown as escapes. This report is static and does not load or embed artwork, connect to a service, or write files.</p></footer>
 </main></body></html>"#
     )
 }

@@ -68,7 +68,9 @@ or `icon.png.` are warned but not added to the inventory or read as PNGs because
 their literal extension is not `.png`. Unrelated regular non-PNG files are
 not subject to the PNG-name warning.
 
-Every recognized PNG in the inventory has a relative path, width, height and file size. The tool inspects PNG headers, not complete images: it does not decompress pixels, verify PNG CRCs, detect duplicate image content, calculate GPU memory, validate sprite grids or certify app-store submission requirements. JPEG, WebP, SVG and other formats are not checked in this version.
+Every recognized PNG in the inventory has a relative path, width, height and file size. The tool inspects PNG headers, not complete images: it does not decompress pixels, verify PNG CRCs, detect duplicate image content, calculate GPU memory, validate sprite grids or certify app-store submission requirements.
+
+The optional `--jpeg` flag adds JPEG frame-header metadata and encoded dimensions (not EXIF-oriented display dimensions) to the PNG scan. Default PNG output is unchanged; JSON uses schema version 3 in this mode. See the [JPEG inspection guide](docs/JPEG.md). WebP, SVG and other formats are not checked.
 
 ## Use in a project or CI
 
@@ -78,7 +80,7 @@ toris-asset-doctor scan "My Game/Assets" --max-entries 5000 --max-depth 16
 toris-asset-doctor --help
 ```
 
-The normal output is for people; `--json` produces a machine-readable report (schema version 1) containing the scan's completeness flag, entry count, asset inventory and findings. Redirect it to a report file only if you choose to do so.
+The normal output is for people; for the default PNG-only scan, `--json` produces a machine-readable report (schema version 1) containing the scan's completeness flag, entry count, asset inventory and findings. Redirect it to a report file only if you choose to do so.
 
 | Exit code | Meaning |
 | --- | --- |
@@ -90,7 +92,7 @@ Check the PNG count as well as the exit code: a folder with no matching PNGs can
 
 ### Scan scope and safety
 
-- Recursively checks regular files with a case-insensitive `.png` extension. The following directory names are skipped (exact case): `.git`, `.hg`, `.svn`, `node_modules`, `target`, `build`, `dist`, `.gradle`, `.dart_tool`, `DerivedData`, `.next`, `.godot`, `Pods`, `.expo`.
+- By default, recursively checks regular files with a case-insensitive `.png` extension. Opt-in `--jpeg` also inspects regular files with a case-insensitive `.jpg` or `.jpeg` extension. The following directory names are skipped (exact case): `.git`, `.hg`, `.svn`, `node_modules`, `target`, `build`, `dist`, `.gradle`, `.dart_tool`, `DerivedData`, `.next`, `.godot`, `Pods`, `.expo`.
 - No static symbolic links or reparse points are followed; links anywhere in the supplied root path are rejected. Skipped links and non-regular PNG entries can themselves produce findings.
 - The default and maximum limits are 20,000 directory entries and a depth of 32 (the scan root is depth 0). The two limit options can lower these caps; for larger repositories, scan smaller asset subfolders separately. Entry/read/path/depth failures can make results incomplete.
 - File paths in the report are relative to the scan root. On Windows, an encountered component that could resolve to a device, alternate data stream, trimmed alias or other nonordinary entry is skipped before path joining with `PATH_UNSUPPORTED`; this makes the scan incomplete. Use a trusted, quiescent folder. This is not a sandbox for folders being maliciously changed while a scan is in progress.

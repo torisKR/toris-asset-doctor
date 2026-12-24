@@ -16,10 +16,12 @@ Examples:
   toris-asset-doctor ./assets           Scan an asset folder.
   toris-asset-doctor scan ./assets --json
   toris-asset-doctor scan ./assets --html > asset-report.html
+  toris-asset-doctor scan ./assets --jpeg --json
 
 Options:
   --json             Print one versioned JSON report instead of text.
   --html             Print one offline HTML report instead of text (not with --json).
+  --jpeg             Add .jpg/.jpeg encoded frame metadata (opt-in).
   --max-entries N    Stop after at most N directory entries (1..20000, default 20000).
   --max-depth N      Limit directory recursion (1..32, default 32).
   -h, --help         Show this help.
@@ -34,6 +36,9 @@ scan, or ./--name for a folder whose name begins with '-'.
 
 Read-only, local PNG metadata and policy checks. No network, uploads, changes,
 or full image decoding. Use an image decoder to verify complete pixel data.
+With --jpeg, reports include JPEG frame metadata; JSON uses schema v3 with
+explicit formats. JPEG dimensions are encoded, not EXIF-oriented. See
+docs/JPEG.md for supported headers and limits.
 ";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,6 +56,7 @@ enum Command {
         root: PathBuf,
         format: Format,
         limits: Limits,
+        jpeg: bool,
     },
 }
 
@@ -94,6 +100,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
     let mut root = None;
     let mut format = Format::Text;
     let mut limits = Limits::default();
+    let mut jpeg = false;
     let mut seen_entries = false;
     let mut seen_depth = false;
     let mut literal = false;
@@ -121,6 +128,10 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
                 Some("--json") if format == Format::Html => {
                     return Err(usage_error("Choose either --json or --html, not both."));
                 }
+                Some("--jpeg") if !jpeg => {
+                    jpeg = true;
+                    continue;
+                }
                 Some("--max-entries") if !seen_entries => {
                     limits.max_entries = limit_value(args.next(), "--max-entries", MAX_ENTRIES)?;
                     seen_entries = true;
@@ -131,7 +142,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
                     seen_depth = true;
                     continue;
                 }
-                Some("--json" | "--html" | "--max-entries" | "--max-depth") => {
+                Some("--json" | "--html" | "--jpeg" | "--max-entries" | "--max-depth") => {
                     return Err(usage_error("Duplicate option."));
                 }
                 _ if arg.as_encoded_bytes().starts_with(b"-") => {
@@ -157,6 +168,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
         root: root.unwrap_or_else(|| PathBuf::from(".")),
         format,
         limits,
+        jpeg,
     })
 }
 
@@ -201,8 +213,10 @@ fn quoted(out: &mut impl Write, value: &str) -> io::Result<()> {
 fn write_json(out: &mut impl Write, report: &ScanReport) -> io::Result<()> {
     write!(
         out,
-        "{{\"schema_version\":1,\"complete\":{},\"entries_seen\":{},\"assets\":[",
-        report.complete, report.entries_seen
+        "{{\"schema_version\":{},\"complete\":{},\"entries_seen\":{},\"assets\":[",
+        if report.include_jpeg { 3 } else { 1 },
+        report.complete,
+        report.entries_seen
     )?;
     for (i, asset) in report.assets.iter().enumerate() {
         if i > 0 {
@@ -210,6 +224,9 @@ fn write_json(out: &mut impl Write, report: &ScanReport) -> io::Result<()> {
         }
         write!(out, "{{\"path\":")?;
         quoted(out, &asset.path)?;
+        if report.include_jpeg {
+            write!(out, ",\"format\":\"{}\"", asset.format.wire())?;
+        }
         write!(
             out,
             ",\"width\":{},\"height\":{},\"bytes\":{}}}",
@@ -243,10 +260,15 @@ fn write_human(out: &mut impl Write, report: &ScanReport) -> io::Result<()> {
         .filter(|i| i.severity == Severity::Warning)
         .count();
     let error_count = report.issues.len() - warning_count;
-    writeln!(out, "Toris Asset Doctor | local PNG preflight")?;
+    let scope = if report.include_jpeg {
+        "PNG/JPEG"
+    } else {
+        "PNG"
+    };
+    writeln!(out, "Toris Asset Doctor | local {scope} preflight")?;
     writeln!(
         out,
-        "Checked {} directory entries; {} PNG metadata record(s).",
+        "Checked {} directory entries; {} {scope} metadata record(s).",
         report.entries_seen,
         report.assets.len()
     )?;
@@ -269,7 +291,7 @@ fn write_human(out: &mut impl Write, report: &ScanReport) -> io::Result<()> {
         writeln!(out, "Incomplete scan. Review the errors and scan a narrower folder or adjust the limits; the results are not exhaustive.")?;
     } else if report.issues.is_empty() {
         if report.assets.is_empty() {
-            writeln!(out, "No PNG metadata records found. Choose your asset folder if you meant to check PNG files.")?;
+            writeln!(out, "No {scope} metadata records found. Choose your asset folder if you meant to check {scope} files.")?;
         } else {
             writeln!(out, "No findings in the metadata and policy checks.")?;
         }
@@ -277,7 +299,20 @@ fn write_human(out: &mut impl Write, report: &ScanReport) -> io::Result<()> {
         writeln!(out, "{error_count} error(s), {warning_count} warning(s). Review the files and run the check again.")?;
     }
     if !report.assets.is_empty() {
-        writeln!(out, "Use --json for per-file dimensions and byte sizes.")?;
+        if report.include_jpeg {
+            writeln!(
+                out,
+                "Use --json or --html for per-file formats, dimensions and byte sizes."
+            )?;
+        } else {
+            writeln!(out, "Use --json for per-file dimensions and byte sizes.")?;
+        }
+    }
+    if report.include_jpeg {
+        writeln!(
+            out,
+            "JPEG dimensions are encoded frame dimensions; EXIF orientation is not applied."
+        )?;
     }
     writeln!(
         out,
@@ -285,8 +320,9 @@ fn write_human(out: &mut impl Write, report: &ScanReport) -> io::Result<()> {
     )
 }
 
-fn failed_report(message: String) -> ScanReport {
+fn failed_report(message: String, include_jpeg: bool) -> ScanReport {
     ScanReport {
+        include_jpeg,
         assets: Vec::new(),
         issues: vec![Issue::error("SCAN_FAILED", "", message)],
         complete: false,
@@ -298,16 +334,22 @@ fn scan_and_report(
     root: &Path,
     limits: &Limits,
     format: Format,
+    jpeg: bool,
     out: &mut impl Write,
     err: &mut impl Write,
 ) -> io::Result<u8> {
-    let mut report = match crate::scan::scan(root, limits) {
+    let result = if jpeg {
+        crate::scan::scan_with_jpeg(root, limits)
+    } else {
+        crate::scan::scan(root, limits)
+    };
+    let mut report = match result {
         Ok(report) => report,
         Err(message) if format == Format::Text => {
             writeln!(err, "toris-asset-doctor: {}", terminal_text(&message))?;
             return Ok(2);
         }
-        Err(message) => failed_report(message),
+        Err(message) => failed_report(message, jpeg),
     };
     report
         .issues
@@ -349,7 +391,8 @@ fn run_with(
             root,
             format,
             limits,
-        }) => scan_and_report(&root, &limits, format, out, err),
+            jpeg,
+        }) => scan_and_report(&root, &limits, format, jpeg, out, err),
         Err(message) => {
             writeln!(err, "toris-asset-doctor: {}", terminal_text(&message))?;
             Ok(2)
@@ -404,6 +447,7 @@ mod tests {
             root,
             format,
             limits,
+            jpeg,
         } = parsed(&[
             "scan",
             "--max-depth",
@@ -419,6 +463,7 @@ mod tests {
         };
         assert_eq!(root, PathBuf::from("한글 assets"));
         assert_eq!(format, Format::Json);
+        assert!(!jpeg);
         assert_eq!(limits.max_depth, 1);
         assert_eq!(limits.max_entries, 20_000);
     }
@@ -438,6 +483,9 @@ mod tests {
             &["--"][..],
             &[""][..],
             &["--json", "--json"][..],
+            &["--jpeg", "--jpeg"][..],
+            &["--jpeg", "--duplicates"][..],
+            &["--duplicates", "--jpeg"][..],
             &["--html", "--html"][..],
             &["--json", "--html"][..],
             &["--html", "--json"][..],
