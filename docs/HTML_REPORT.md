@@ -46,6 +46,17 @@ The summary, severity groups and metadata inventory use ordinary links and
 expand/collapse controls that also work by keyboard. The entire scan result
 is already in the file; the controls do not start another scan.
 
+A **Path note** identifies leading or trailing ASCII spaces (U+0020) in
+individual path components, or zero-width spaces (U+200B). Component numbers
+are 1-based, counting from the scan root; U+200B positions count raw Unicode
+scalar values within that component, starting at 1. Consecutive positions are
+shown as a range. A note is a display aid, not a new scan finding, and is
+separate from the path text. Select only the path code to copy it; use the
+JSON report for exact machine-readable names (HTML still shows its existing
+escapes for control characters). Ordinary interior spaces and other Unicode
+spacing or shaping characters are not annotated.
+The same notes apply to [opt-in JPEG reports](JPEG.md).
+
 ## Scope and sharing
 
 The report contains relative asset paths, PNG header dimensions and file sizes,
