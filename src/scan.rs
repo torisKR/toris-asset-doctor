@@ -566,13 +566,38 @@ mod tests {
             max_entries: 10,
             max_depth: 1,
         };
-        for root in [
-            p.0.join("missing"),
-            p.0.join("regular.png"),
-            p.0.join("..").join("."),
-        ] {
+        for root in [p.0.join("missing"), p.0.join("regular.png")] {
             let err = scan(&root, &limits).unwrap_err();
             assert!(!err.contains(p.0.to_str().unwrap()));
+        }
+
+        // PathBuf::join normalizes . and .. on Windows verbatim paths
+        // (which canonicalize() returns). Append native text instead so
+        // the scanner actually receives the requested parent traversal.
+        let mut requested = p.0.as_os_str().to_os_string();
+        requested.push(std::path::MAIN_SEPARATOR_STR);
+        requested.push("..");
+        requested.push(std::path::MAIN_SEPARATOR_STR);
+        requested.push(".");
+        let traversal = PathBuf::from(requested);
+        assert!(traversal.components().any(|c| c == Component::ParentDir));
+        let err = scan(&traversal, &limits).unwrap_err();
+        assert_eq!(err, "Choose a direct project directory path without '..'.");
+        assert!(!err.contains(p.0.to_str().unwrap()));
+
+        #[cfg(windows)]
+        {
+            // Reproduce the original fixture construction, without touching
+            // any hard-coded path on the host. The rejected raw verbatim
+            // input must retain its parent component before scanning.
+            let verbatim = Path::new(r"\\?\C:\fixture\project");
+            assert_eq!(verbatim.join("..").join("."), Path::new(r"\\?\C:\fixture"));
+            let raw = Path::new(r"\\?\C:\fixture\project\..\.");
+            assert!(raw.components().any(|c| c == Component::ParentDir));
+            assert_eq!(
+                scan(raw, &limits).unwrap_err(),
+                "Choose a direct project directory path without '..'."
+            );
         }
         for invalid in [
             Limits {
@@ -629,7 +654,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn nonregular_and_nonrepresentable_paths_remain_unsampled() {
-        use std::os::unix::ffi::OsStringExt;
         use std::os::unix::fs::FileTypeExt;
         let p = Project::new();
         let fifo = p.0.join("fifo.png");
@@ -644,21 +668,18 @@ mod tests {
         p.write("back\\slash.png", &header(1, 1));
         p.write("line\nbreak.png", &header(1, 1));
         p.write("bad\u{202e}rtl.png", &header(1, 1));
-        p.write(
-            std::ffi::OsString::from_vec(vec![b'x', 0xff, b'.', b'p', b'n', b'g']),
-            &header(1, 1),
-        );
         p.write("good.png", &header(1, 1));
         let report = p.scan(100, 1);
         assert!(!report.complete);
         assert_eq!(report_paths(&report), ["good.png"]);
+        assert_eq!(report.entries_seen, 5);
         assert_eq!(
             report
                 .issues
                 .iter()
                 .filter(|i| i.code == "PATH_UNSUPPORTED")
                 .count(),
-            4
+            3
         );
         assert_eq!(
             report
@@ -673,5 +694,49 @@ mod tests {
             .iter()
             .filter(|i| i.code == "PATH_UNSUPPORTED")
             .all(|i| i.path == "."));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn non_utf8_native_filename_is_unsampled() {
+        // Linux CI can create raw invalid UTF-8 filenames. The macOS
+        // filesystem may reject them at creation (EILSEQ), before our
+        // scanner runs. Test actual enumeration here and the pure native
+        // name classifier on both Unix and Windows below.
+        use std::os::unix::ffi::OsStringExt;
+        let p = Project::new();
+        p.write(
+            std::ffi::OsString::from_vec(vec![b'x', 0xff, b'.', b'p', b'n', b'g']),
+            &header(1, 1),
+        );
+        p.write("good.png", &header(1, 1));
+        let report = p.scan(100, 1);
+        assert!(!report.complete);
+        assert_eq!(report.entries_seen, 2);
+        assert_eq!(report_paths(&report), ["good.png"]);
+        assert_eq!(report.issues.len(), 1);
+        assert_eq!(report.issues[0].code, "PATH_UNSUPPORTED");
+        assert_eq!(report.issues[0].path, ".");
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn nonrepresentable_native_component_is_rejected_without_filesystem() {
+        // Test the same classifier even on filesystems unable to store
+        // malformed native names. This does not claim such names were
+        // materialized on macOS or Windows.
+        #[cfg(unix)]
+        let invalid = {
+            use std::os::unix::ffi::OsStringExt;
+            std::ffi::OsString::from_vec(vec![b'x', 0xff, b'.', b'p', b'n', b'g'])
+        };
+        #[cfg(windows)]
+        let invalid = {
+            use std::os::windows::ffi::OsStringExt;
+            std::ffi::OsString::from_wide(&[0x78, 0xd800, 0x2e, 0x70, 0x6e, 0x67])
+        };
+        assert!(invalid.to_str().is_none());
+        assert_eq!(safe_component(&invalid), None);
+        assert_eq!(safe_component(OsStr::new("한글.png")), Some("한글.png"));
     }
 }
