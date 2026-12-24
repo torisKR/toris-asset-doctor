@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 
 mod cli;
+mod duplicate_files;
+mod duplicates;
 mod model;
 mod policy;
 mod scan;

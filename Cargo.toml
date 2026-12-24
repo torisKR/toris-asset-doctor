@@ -1,6 +1,6 @@
 [package]
 name = "toris-asset-doctor"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 rust-version = "1.85"
 description = "Read-only, offline PNG inventory and policy checks for app and game repositories"

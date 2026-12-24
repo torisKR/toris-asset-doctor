@@ -35,3 +35,5 @@ jobs:
         run: cargo +1.85.0 build --release --locked --offline
       - name: Decode and check reports from the actual release binary
         run: python tests/json_contract.py
+      - name: Check optional byte-duplicate reports against synthetic files
+        run: python -B tests/duplicate_contract.py

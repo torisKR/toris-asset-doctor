@@ -1,4 +1,6 @@
 //! Offline terminal interface. Parsing is independent of filesystem access.
+use crate::duplicate_files::Inventory;
+use crate::duplicates::{self, Failure, Meter, ResultSet};
 use crate::model::{Issue, Limits, ScanReport, Severity, MAX_DEPTH, MAX_ENTRIES};
 use std::ffi::OsString;
 use std::io::{self, Write};
@@ -15,9 +17,11 @@ Examples:
   toris-asset-doctor                    Scan the current folder.
   toris-asset-doctor ./assets           Scan an asset folder.
   toris-asset-doctor scan ./assets --json
+  toris-asset-doctor scan ./assets --duplicates
 
 Options:
   --json             Print one versioned JSON report instead of text.
+  --duplicates       Find byte-identical accepted PNG files (optional full-file comparison).
   --max-entries N    Stop after at most N directory entries (1..20000, default 20000).
   --max-depth N      Limit directory recursion (1..32, default 32).
   -h, --help         Show this help.
@@ -32,6 +36,11 @@ scan, or ./--name for a folder whose name begins with '-'.
 
 Read-only, local PNG metadata and policy checks. No network, uploads, changes,
 or full image decoding. Use an image decoder to verify complete pixel data.
+Duplicate comparison is off by default. With --duplicates the report uses JSON
+schema v2 (v1 otherwise). Comparison is bounded to 64 MiB of aggregate payload
+reads across both sides and 16,384 pair comparisons. No groups are reported if
+the scan is incomplete. Equal pixels need not mean equal file bytes. Review
+matches before taking any action; this tool never deletes or reclaims space.
 ";
 
 #[derive(Debug)]
@@ -41,6 +50,7 @@ enum Command {
     Scan {
         root: PathBuf,
         json: bool,
+        duplicates: bool,
         limits: Limits,
     },
 }
@@ -84,6 +94,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
     }
     let mut root = None;
     let mut json = false;
+    let mut duplicates = false;
     let mut limits = Limits::default();
     let mut seen_entries = false;
     let mut seen_depth = false;
@@ -102,6 +113,10 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
                     json = true;
                     continue;
                 }
+                Some("--duplicates") if !duplicates => {
+                    duplicates = true;
+                    continue;
+                }
                 Some("--max-entries") if !seen_entries => {
                     limits.max_entries = limit_value(args.next(), "--max-entries", MAX_ENTRIES)?;
                     seen_entries = true;
@@ -112,7 +127,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
                     seen_depth = true;
                     continue;
                 }
-                Some("--json" | "--max-entries" | "--max-depth") => {
+                Some("--json" | "--duplicates" | "--max-entries" | "--max-depth") => {
                     return Err(usage_error("Duplicate option."));
                 }
                 _ if arg.as_encoded_bytes().starts_with(b"-") => {
@@ -137,6 +152,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
     Ok(Command::Scan {
         root: root.unwrap_or_else(|| PathBuf::from(".")),
         json,
+        duplicates,
         limits,
     })
 }
@@ -179,11 +195,17 @@ fn quoted(out: &mut impl Write, value: &str) -> io::Result<()> {
     write!(out, "\"")
 }
 
-fn write_json(out: &mut impl Write, report: &ScanReport) -> io::Result<()> {
+fn write_json(
+    out: &mut impl Write,
+    report: &ScanReport,
+    duplicate_scan: Option<&ResultSet>,
+) -> io::Result<()> {
     write!(
         out,
-        "{{\"schema_version\":1,\"complete\":{},\"entries_seen\":{},\"assets\":[",
-        report.complete, report.entries_seen
+        "{{\"schema_version\":{},\"complete\":{},\"entries_seen\":{},\"assets\":[",
+        if duplicate_scan.is_some() { 2 } else { 1 },
+        report.complete,
+        report.entries_seen
     )?;
     for (i, asset) in report.assets.iter().enumerate() {
         if i > 0 {
@@ -214,10 +236,44 @@ fn write_json(out: &mut impl Write, report: &ScanReport) -> io::Result<()> {
         quoted(out, &issue.message)?;
         write!(out, "}}")?;
     }
-    writeln!(out, "]}}")
+    write!(out, "]")?;
+    if let Some(result) = duplicate_scan {
+        write!(
+            out,
+            ",\"duplicate_scan\":{{\"complete\":{},\"groups\":[",
+            result.complete
+        )?;
+        for (i, group) in result.groups.iter().enumerate() {
+            if i > 0 {
+                write!(out, ",")?;
+            }
+            write!(
+                out,
+                "{{\"bytes_per_file\":{},\"paths\":[",
+                group.bytes_per_file
+            )?;
+            for (j, path) in group.paths.iter().enumerate() {
+                if j > 0 {
+                    write!(out, ",")?;
+                }
+                quoted(out, path)?;
+            }
+            write!(out, "]}}")?;
+        }
+        write!(
+            out,
+            "],\"bytes_read\":{},\"comparisons\":{}}}",
+            result.meter.bytes_read, result.meter.comparisons
+        )?;
+    }
+    writeln!(out, "}}")
 }
 
-fn write_human(out: &mut impl Write, report: &ScanReport) -> io::Result<()> {
+fn write_human(
+    out: &mut impl Write,
+    report: &ScanReport,
+    duplicate_scan: Option<&ResultSet>,
+) -> io::Result<()> {
     let warning_count = report
         .issues
         .iter()
@@ -257,7 +313,44 @@ fn write_human(out: &mut impl Write, report: &ScanReport) -> io::Result<()> {
     } else {
         writeln!(out, "{error_count} error(s), {warning_count} warning(s). Review the files and run the check again.")?;
     }
-    if !report.assets.is_empty() {
+    if let Some(result) = duplicate_scan {
+        if !result.complete {
+            writeln!(
+                out,
+                "Exact-byte duplicate comparison incomplete; no duplicate groups reported."
+            )?;
+        } else if result.groups.is_empty() {
+            writeln!(
+                out,
+                "Exact-byte duplicates: none found among accepted PNG files."
+            )?;
+        } else {
+            writeln!(out, "Exact-byte duplicate groups: {}.", result.groups.len())?;
+            for (i, group) in result.groups.iter().enumerate() {
+                writeln!(
+                    out,
+                    "Group {} ({} bytes per file):",
+                    i + 1,
+                    group.bytes_per_file
+                )?;
+                for path in &group.paths {
+                    writeln!(out, "  {}", terminal_text(path))?;
+                }
+            }
+        }
+        writeln!(
+            out,
+            "Duplicate comparison: {} aggregate bytes read, {} pair comparison(s).",
+            result.meter.bytes_read, result.meter.comparisons
+        )?;
+        writeln!(out, "Byte identity is not a deletion recommendation. Review project references; no files deleted.")?;
+        if !report.assets.is_empty() {
+            writeln!(
+                out,
+                "Use --json for per-file dimensions, byte sizes, and duplicate groups."
+            )?;
+        }
+    } else if !report.assets.is_empty() {
         writeln!(out, "Use --json for per-file dimensions and byte sizes.")?;
     }
     writeln!(
@@ -275,24 +368,105 @@ fn failed_report(message: String) -> ScanReport {
     }
 }
 
+fn incomplete_duplicate_scan() -> ResultSet {
+    ResultSet {
+        complete: false,
+        groups: Vec::new(),
+        error: None,
+        meter: Meter::default(),
+    }
+}
+
+fn duplicate_failure_message(code: &str) -> &'static str {
+    match code {
+        "DUPLICATE_BYTE_LIMIT" =>
+            "Duplicate comparison reached the 64 MiB aggregate read budget. Scan a smaller folder.",
+        "DUPLICATE_COMPARISON_LIMIT" =>
+            "Duplicate comparison reached the 16,384 pair-comparison budget. Scan a smaller folder.",
+        "DUPLICATE_SOURCE_INCOMPLETE" =>
+            "The metadata scan was incomplete; duplicate comparison did not start. Resolve the reported issues or scan a smaller folder.",
+        "DUPLICATE_FILE_CHANGED" | "DUPLICATE_ROOT_CHANGED" | "DUPLICATE_LINK_OR_TYPE_CHANGED" | "DUPLICATE_DIRECTORY_CHANGED" =>
+            "A source file or folder changed during the scan. Stop editing it and run the check again.",
+        "DUPLICATE_OPEN_FAILED" | "DUPLICATE_READ_FAILED" | "DUPLICATE_STAT_FAILED" =>
+            "A source could not be read or checked. Check access and retry on a stable project folder.",
+        _ => "The duplicate inventory could not be verified. Retry on a smaller, stable project folder.",
+    }
+}
+
+fn scan_with_duplicates(root: &Path, limits: &Limits) -> Result<(ScanReport, ResultSet), String> {
+    let (report, evidence) = crate::scan::scan_observed(root, limits)?;
+    if !report.complete {
+        return Ok((
+            report,
+            ResultSet::failed(
+                Failure::at("DUPLICATE_SOURCE_INCOMPLETE", ""),
+                Meter::default(),
+            ),
+        ));
+    }
+    let result = match Inventory::capture(root, &report, evidence) {
+        Ok(inventory) => duplicates::compare(&inventory, duplicates::Budget::default()),
+        Err(failure) => ResultSet::failed(failure, Meter::default()),
+    };
+    Ok((report, result))
+}
+
 fn scan_and_report(
     root: &Path,
     limits: &Limits,
     json: bool,
+    find_duplicates: bool,
     out: &mut impl Write,
     err: &mut impl Write,
 ) -> io::Result<u8> {
-    let mut report = match crate::scan::scan(root, limits) {
-        Ok(report) => report,
+    // Keep the original metadata-only path when the option is absent.
+    let result = if find_duplicates {
+        scan_with_duplicates(root, limits)
+            .map(|(report, duplicate_scan)| (report, Some(duplicate_scan)))
+    } else {
+        crate::scan::scan(root, limits).map(|report| (report, None))
+    };
+    let (mut report, mut duplicate_scan) = match result {
+        Ok(result) => result,
         Err(message) if !json => {
             writeln!(err, "toris-asset-doctor: {}", terminal_text(&message))?;
             return Ok(2);
         }
-        Err(message) => failed_report(message),
+        Err(message) => (
+            failed_report(message),
+            find_duplicates.then(incomplete_duplicate_scan),
+        ),
     };
     report
         .issues
         .extend(crate::policy::evaluate(&report.assets));
+    if let Some(result) = &mut duplicate_scan {
+        // Do not expose tentative groups even if a lower layer returned them
+        // alongside an error. Only complete reports have group findings.
+        if !report.complete || !result.complete || result.error.is_some() {
+            report.complete = false;
+            result.complete = false;
+            result.groups.clear();
+            if let Some(error) = &result.error {
+                report.issues.push(Issue::error(
+                    error.code,
+                    &error.path,
+                    duplicate_failure_message(error.code),
+                ));
+            }
+        } else {
+            for group in &result.groups {
+                report.issues.push(Issue::warning(
+                    "PNG_DUPLICATE_BYTES",
+                    &group.paths[0],
+                    format!(
+                        "{} paths contain byte-identical PNG files. Review whether each is needed.",
+                        group.paths.len()
+                    ),
+                ));
+            }
+        }
+    }
     report.sort();
     let code = if !report.complete {
         2
@@ -302,9 +476,9 @@ fn scan_and_report(
         1
     };
     if json {
-        write_json(out, &report)?;
+        write_json(out, &report, duplicate_scan.as_ref())?;
     } else {
-        write_human(out, &report)?;
+        write_human(out, &report, duplicate_scan.as_ref())?;
     }
     out.flush()?;
     Ok(code)
@@ -326,7 +500,12 @@ fn run_with(
             out.flush()?;
             Ok(0)
         }
-        Ok(Command::Scan { root, json, limits }) => scan_and_report(&root, &limits, json, out, err),
+        Ok(Command::Scan {
+            root,
+            json,
+            duplicates,
+            limits,
+        }) => scan_and_report(&root, &limits, json, duplicates, out, err),
         Err(message) => {
             writeln!(err, "toris-asset-doctor: {}", terminal_text(&message))?;
             Ok(2)
@@ -377,7 +556,9 @@ mod tests {
                 matches!(parsed(args), Ok(Command::Scan { root, .. }) if root == PathBuf::from("scan"))
             );
         }
-        let Command::Scan { root, json, limits } = parsed(&[
+        let Command::Scan {
+            root, json, limits, ..
+        } = parsed(&[
             "scan",
             "--max-depth",
             "1",
@@ -386,7 +567,8 @@ mod tests {
             "20000",
             "--json",
         ])
-        .unwrap() else {
+        .unwrap()
+        else {
             panic!("scan expected")
         };
         assert_eq!(root, PathBuf::from("한글 assets"));
@@ -443,6 +625,58 @@ mod tests {
         assert!(!display
             .chars()
             .any(|c| c.is_control() || unsafe_direction(c)));
+    }
+
+    #[test]
+    fn duplicate_flag_is_opt_in_and_not_a_root_path_option() {
+        assert!(matches!(
+            parsed(&["--duplicates", "assets", "--json"]),
+            Ok(Command::Scan {
+                duplicates: true,
+                json: true,
+                ..
+            })
+        ));
+        assert!(matches!(
+            parsed(&[]),
+            Ok(Command::Scan {
+                duplicates: false,
+                ..
+            })
+        ));
+        assert!(
+            matches!(parsed(&["--", "--duplicates"]), Ok(Command::Scan { duplicates: false, root, .. }) if root==PathBuf::from("--duplicates"))
+        );
+        assert!(parsed(&["--duplicates", "--duplicates"]).is_err());
+    }
+
+    #[test]
+    fn optional_json_never_changes_v1_and_escapes_duplicate_paths() {
+        let report = ScanReport::default();
+        let mut out = Vec::new();
+        write_json(&mut out, &report, None).unwrap();
+        assert_eq!(String::from_utf8(out).unwrap(), "{\"schema_version\":1,\"complete\":true,\"entries_seen\":0,\"assets\":[],\"issues\":[]}\n");
+        let duplicates = ResultSet {
+            complete: true,
+            groups: vec![duplicates::Group {
+                bytes_per_file: 47,
+                paths: vec!["a.png".into(), "한글\"b.png".into()],
+            }],
+            error: None,
+            meter: Meter {
+                bytes_read: 94,
+                comparisons: 1,
+            },
+        };
+        let mut out = Vec::new();
+        write_json(&mut out, &report, Some(&duplicates)).unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            concat!(
+                r#"{"schema_version":2,"complete":true,"entries_seen":0,"assets":[],"issues":[],"duplicate_scan":{"complete":true,"groups":[{"bytes_per_file":47,"paths":["a.png","한글\"b.png"]}],"bytes_read":94,"comparisons":1}}"#,
+                "\n"
+            )
+        );
     }
 
     #[test]
