@@ -53,8 +53,20 @@ The scan is local and read-only. There is no account, API key, upload, project s
 | `PNG_DIMENSION_LARGE` | Either dimension exceeds 4,096 pixels. | Check the target platform's texture limits; consider splitting or resizing only if appropriate. |
 | `PNG_FILE_LARGE` | The file exceeds 8 MiB (8,388,608 bytes) on disk. | Review the project's storage/download budget and compression choices. |
 | `PNG_PATH_CASE_COLLISION` | Distinct relative PNG paths are equal after ASCII case folding. | Rename conflicting paths to avoid problems when moving to case-insensitive filesystems. |
+| `PNG_PATH_WINDOWS_INCOMPATIBLE` | A relative PNG path uses an ordinary Windows-incompatible name, or a regular file would end in `.png` only after Windows name trimming. | Rename the affected file or folder before sharing or building on Windows. |
 
 Thresholds are advisory, not platform certification. Exactly 4,096 pixels and exactly 8 MiB do not trigger these warnings. A file may have more than one finding. Mixed-case path collisions can only be detected when both files actually coexist in the scanned tree. They are not checked against the Git index or by Unicode normalization; a case-sensitive working tree or CI can expose such conflicts before someone checks out the assets on a case-insensitive filesystem.
+
+The Windows-name check covers reserved punctuation, device names such as
+`CON.png` (including COM/LPT aliases with superscript digits), leading/trailing
+ASCII spaces, and trailing periods in relative file or folder components.
+See [Windows naming rules](https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file)
+and [Windows filename whitespace behavior](https://learn.microsoft.com/en-us/troubleshoot/windows-client/shell-experience/file-folder-name-whitespace-characters).
+Ordinary readable PNGs on Unix keep their existing header inventory and acquire
+a warning when a component is incompatible. Regular names such as `icon.png `
+or `icon.png.` are warned but not added to the inventory or read as PNGs because
+their literal extension is not `.png`. Unrelated regular non-PNG files are
+not subject to the PNG-name warning.
 
 Every recognized PNG in the inventory has a relative path, width, height and file size. The tool inspects PNG headers, not complete images: it does not decompress pixels, verify PNG CRCs, detect duplicate image content, calculate GPU memory, validate sprite grids or certify app-store submission requirements. JPEG, WebP, SVG and other formats are not checked in this version.
 
@@ -81,7 +93,7 @@ Check the PNG count as well as the exit code: a folder with no matching PNGs can
 - Recursively checks regular files with a case-insensitive `.png` extension. The following directory names are skipped (exact case): `.git`, `.hg`, `.svn`, `node_modules`, `target`, `build`, `dist`, `.gradle`, `.dart_tool`, `DerivedData`, `.next`, `.godot`, `Pods`, `.expo`.
 - No static symbolic links or reparse points are followed; links anywhere in the supplied root path are rejected. Skipped links and non-regular PNG entries can themselves produce findings.
 - The default and maximum limits are 20,000 directory entries and a depth of 32 (the scan root is depth 0). The two limit options can lower these caps; for larger repositories, scan smaller asset subfolders separately. Entry/read/path/depth failures can make results incomplete.
-- File paths in the report are relative to the scan root. Use a trusted, quiescent folder. This is not a sandbox for folders being maliciously changed while a scan is in progress.
+- File paths in the report are relative to the scan root. On Windows, an encountered component that could resolve to a device, alternate data stream, trimmed alias or other nonordinary entry is skipped before path joining with `PATH_UNSUPPORTED`; this makes the scan incomplete. Use a trusted, quiescent folder. This is not a sandbox for folders being maliciously changed while a scan is in progress.
 - The header check is deliberately lightweight. Use your normal image decoder, engine import process and platform-specific validation for deeper checks.
 
 ## Included examples and contributing
