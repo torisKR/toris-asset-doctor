@@ -15,9 +15,11 @@ Examples:
   toris-asset-doctor                    Scan the current folder.
   toris-asset-doctor ./assets           Scan an asset folder.
   toris-asset-doctor scan ./assets --json
+  toris-asset-doctor scan ./assets --html > asset-report.html
 
 Options:
   --json             Print one versioned JSON report instead of text.
+  --html             Print one offline HTML report instead of text (not with --json).
   --max-entries N    Stop after at most N directory entries (1..20000, default 20000).
   --max-depth N      Limit directory recursion (1..32, default 32).
   -h, --help         Show this help.
@@ -34,13 +36,20 @@ Read-only, local PNG metadata and policy checks. No network, uploads, changes,
 or full image decoding. Use an image decoder to verify complete pixel data.
 ";
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Format {
+    Text,
+    Json,
+    Html,
+}
+
 #[derive(Debug)]
 enum Command {
     Help,
     Version,
     Scan {
         root: PathBuf,
-        json: bool,
+        format: Format,
         limits: Limits,
     },
 }
@@ -83,7 +92,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
         }
     }
     let mut root = None;
-    let mut json = false;
+    let mut format = Format::Text;
     let mut limits = Limits::default();
     let mut seen_entries = false;
     let mut seen_depth = false;
@@ -98,9 +107,19 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
                     }
                     continue;
                 }
-                Some("--json") if !json => {
-                    json = true;
+                Some("--json") if format == Format::Text => {
+                    format = Format::Json;
                     continue;
+                }
+                Some("--html") if format == Format::Text => {
+                    format = Format::Html;
+                    continue;
+                }
+                Some("--html") if format == Format::Json => {
+                    return Err(usage_error("Choose either --json or --html, not both."));
+                }
+                Some("--json") if format == Format::Html => {
+                    return Err(usage_error("Choose either --json or --html, not both."));
                 }
                 Some("--max-entries") if !seen_entries => {
                     limits.max_entries = limit_value(args.next(), "--max-entries", MAX_ENTRIES)?;
@@ -112,7 +131,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
                     seen_depth = true;
                     continue;
                 }
-                Some("--json" | "--max-entries" | "--max-depth") => {
+                Some("--json" | "--html" | "--max-entries" | "--max-depth") => {
                     return Err(usage_error("Duplicate option."));
                 }
                 _ if arg.as_encoded_bytes().starts_with(b"-") => {
@@ -136,7 +155,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
     }
     Ok(Command::Scan {
         root: root.unwrap_or_else(|| PathBuf::from(".")),
-        json,
+        format,
         limits,
     })
 }
@@ -155,7 +174,7 @@ fn terminal_text(text: &str) -> String {
     escaped
 }
 
-fn unsafe_direction(c: char) -> bool {
+pub(crate) fn unsafe_direction(c: char) -> bool {
     matches!(
         c,
         '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}' | '\u{2029}'
@@ -278,13 +297,13 @@ fn failed_report(message: String) -> ScanReport {
 fn scan_and_report(
     root: &Path,
     limits: &Limits,
-    json: bool,
+    format: Format,
     out: &mut impl Write,
     err: &mut impl Write,
 ) -> io::Result<u8> {
     let mut report = match crate::scan::scan(root, limits) {
         Ok(report) => report,
-        Err(message) if !json => {
+        Err(message) if format == Format::Text => {
             writeln!(err, "toris-asset-doctor: {}", terminal_text(&message))?;
             return Ok(2);
         }
@@ -301,10 +320,10 @@ fn scan_and_report(
     } else {
         1
     };
-    if json {
-        write_json(out, &report)?;
-    } else {
-        write_human(out, &report)?;
+    match format {
+        Format::Text => write_human(out, &report)?,
+        Format::Json => write_json(out, &report)?,
+        Format::Html => crate::report_html::write_html(out, &report)?,
     }
     out.flush()?;
     Ok(code)
@@ -326,7 +345,11 @@ fn run_with(
             out.flush()?;
             Ok(0)
         }
-        Ok(Command::Scan { root, json, limits }) => scan_and_report(&root, &limits, json, out, err),
+        Ok(Command::Scan {
+            root,
+            format,
+            limits,
+        }) => scan_and_report(&root, &limits, format, out, err),
         Err(message) => {
             writeln!(err, "toris-asset-doctor: {}", terminal_text(&message))?;
             Ok(2)
@@ -377,7 +400,11 @@ mod tests {
                 matches!(parsed(args), Ok(Command::Scan { root, .. }) if root == PathBuf::from("scan"))
             );
         }
-        let Command::Scan { root, json, limits } = parsed(&[
+        let Command::Scan {
+            root,
+            format,
+            limits,
+        } = parsed(&[
             "scan",
             "--max-depth",
             "1",
@@ -386,11 +413,12 @@ mod tests {
             "20000",
             "--json",
         ])
-        .unwrap() else {
+        .unwrap()
+        else {
             panic!("scan expected")
         };
         assert_eq!(root, PathBuf::from("한글 assets"));
-        assert!(json);
+        assert_eq!(format, Format::Json);
         assert_eq!(limits.max_depth, 1);
         assert_eq!(limits.max_entries, 20_000);
     }
@@ -410,6 +438,9 @@ mod tests {
             &["--"][..],
             &[""][..],
             &["--json", "--json"][..],
+            &["--html", "--html"][..],
+            &["--json", "--html"][..],
+            &["--html", "--json"][..],
             &["--max-depth", "2", "--max-depth", "3"][..],
             &["a", "b"][..],
             &["--", "a", "b"][..],
@@ -425,7 +456,7 @@ mod tests {
         }
         assert!(matches!(parsed(&["--version"]), Ok(Command::Version)));
         assert!(
-            matches!(parsed(&["--", "--json"]), Ok(Command::Scan { root, json:false, .. }) if root==PathBuf::from("--json"))
+            matches!(parsed(&["--", "--json"]), Ok(Command::Scan { root, format:Format::Text, .. }) if root==PathBuf::from("--json"))
         );
     }
 

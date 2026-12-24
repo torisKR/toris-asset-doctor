@@ -1,0 +1,286 @@
+//! Self-contained, offline HTML view of the same sorted report as --json.
+//! Dynamic content is text only; no asset bytes, scripts, external resources,
+//! generated links to files, absolute root, timestamps or filesystem writes.
+use crate::model::{Issue, ScanReport, Severity};
+use std::io::{self, Write};
+
+const HEADER: &str = r#"<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<title>Toris Asset Doctor report</title>
+<style>
+:root{color-scheme:light;--bg:#edf3f4;--surface:#fff;--ink:#142b37;--muted:#465d67;--line:#cbd9df;--teal:#096b65;--warn:#794409;--bad:#9c2635}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.55 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+main{width:min(1060px,100%);margin:auto;padding:clamp(12px,4vw,42px)}
+.hero,.panel,.notes{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:clamp(14px,3vw,28px);min-width:0}
+.hero{border-top:4px solid var(--teal)}
+.panel,.notes{margin-top:14px}
+h1,h2,p,dl,dd{margin:0}h1{font-size:clamp(1.65rem,4vw,2.4rem);line-height:1.2;letter-spacing:-.025em}
+h2{font-size:1.25rem;line-height:1.35}
+.eyebrow{font-size:.76rem;font-weight:720;letter-spacing:.075em;color:var(--teal);margin-bottom:6px}
+.lead,.scope,.hint,.notes{color:var(--muted)}
+.lead{margin-top:9px}
+.status{display:inline-block;padding:7px 11px;margin:16px 0 8px;border-radius:7px;font-weight:750;text-wrap:balance}
+.status.pass{background:#e0f5ed;color:#135a44}.status.empty{background:#e6eef1;color:var(--ink)}
+.status.warning{background:#fff0d5;color:var(--warn)}.status.error{background:#fbe7e9;color:var(--bad)}
+.metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-top:16px}
+.metric{padding:10px;border:1px solid var(--line);border-radius:8px;min-width:0;overflow-wrap:anywhere}
+.metric dt,.hint{color:var(--muted);font-size:.87rem}
+.metric dt{font-weight:650}.metric dd{font-size:1.65rem;font-weight:720;font-variant-numeric:tabular-nums;line-height:1.35}
+.metric.warning dd{color:var(--warn)}.metric.error dd{color:var(--bad)}
+.jump{display:flex;flex-wrap:wrap;gap:7px;margin-top:12px}
+.jump a{color:var(--teal);font-weight:700;text-decoration:none;border:1px solid var(--line);padding:9px 12px;min-height:44px;display:inline-flex;align-items:center;border-radius:6px}
+.jump a:hover{background:#e6f2f1;text-decoration:underline}
+a:focus-visible,summary:focus-visible{outline:3px solid #1f5bbb;outline-offset:3px}
+section[id],details[id]{scroll-margin-top:12px}
+.panel>.hint{margin-top:5px}
+.group,.inventory-details{border:1px solid var(--line);border-radius:8px;margin-top:12px}
+summary{cursor:pointer;font-weight:730;padding:10px 12px;min-height:44px;overflow-wrap:anywhere}
+summary:hover{background:#edf5f5}
+details[open]>summary{border-bottom:1px solid var(--line)}
+.group.error summary{color:var(--bad)}.group.warning summary{color:var(--warn)}.group.empty-group summary{color:var(--muted)}
+.entry{padding:12px 14px;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+.entry:last-child{border-bottom:0}.entry .path{display:block;font-weight:700;margin:6px 0 3px}
+.badge{display:inline-block;font-size:.78rem;font-weight:730;padding:1px 7px;border-radius:5px;background:#e6eef1;color:var(--ink);margin-right:7px}
+.badge.error{background:#fbe7e9;color:var(--bad)}.badge.warning{background:#fff0d5;color:var(--warn)}
+code,.number{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-variant-numeric:tabular-nums}
+.path,.message{white-space:pre-wrap;overflow-wrap:anywhere;unicode-bidi:isolate}
+.message{margin-top:4px}
+.empty-note{padding:12px 14px;color:var(--muted);overflow-wrap:anywhere}
+.inventory-content{padding:0 8px}
+table{table-layout:fixed;border-collapse:collapse;width:100%}
+col.metadata{width:39%}
+th,td{text-align:left;vertical-align:top;padding:8px;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+th{color:var(--muted);font-size:.84rem}.metadata-value,th:last-child{text-align:right}
+.metadata-value span{display:block}.byte-size{color:var(--muted)}tbody tr:last-child td{border-bottom:0}
+.notes{font-size:.88rem}
+@media(max-width:470px){.metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.hero,.panel,.notes{border-radius:8px}.jump a{flex:1 1 104px;justify-content:center}.inventory-content{padding:0 4px}th,td{padding:7px 4px;font-size:.82rem}col.metadata{width:46%}}
+</style></head><body><main>
+<header class="hero" aria-labelledby="report-title">
+<p class="eyebrow">TORIS / ASSET DOCTOR · LOCAL PNG PREFLIGHT</p>
+<h1 id="report-title">Asset Doctor report</h1>
+<p class="lead">Review PNG metadata and portability or budget findings before your app or game ships.</p>
+"#;
+
+// Use the same terminal-control handling as text/JSON, plus invisible legacy
+// format controls and BOM for the static display. Escape HTML delimiters only
+// after considering control characters. No dynamic value is an attribute.
+fn text(out: &mut impl Write, value: &str) -> io::Result<()> {
+    for c in value.chars() {
+        match c {
+            '&' => write!(out, "&amp;")?,
+            '<' => write!(out, "&lt;")?,
+            '>' => write!(out, "&gt;")?,
+            '"' => write!(out, "&quot;")?,
+            '\'' => write!(out, "&#39;")?,
+            c if c.is_control()
+                || crate::cli::unsafe_direction(c)
+                || matches!(c, '\u{206a}'..='\u{206f}' | '\u{feff}') =>
+            {
+                write!(out, "{}", c.escape_default())?;
+            }
+            c => write!(out, "{c}")?,
+        }
+    }
+    Ok(())
+}
+
+fn path(out: &mut impl Write, value: &str) -> io::Result<()> {
+    write!(out, r#"<code class="path" dir="ltr">"#)?;
+    text(
+        out,
+        if value.is_empty() {
+            "(scan root)"
+        } else {
+            value
+        },
+    )?;
+    write!(out, "</code>")
+}
+
+fn metric(out: &mut impl Write, class: &str, label: &str, count: usize) -> io::Result<()> {
+    // Only called with constant labels/classes and actual counts.
+    writeln!(
+        out,
+        r#"<div class="metric {class}"><dt>{label}</dt><dd>{count}</dd></div>"#
+    )
+}
+
+fn group(
+    out: &mut impl Write,
+    report: &ScanReport,
+    severity: Severity,
+    count: usize,
+) -> io::Result<()> {
+    let (label, empty) = match severity {
+        Severity::Error => ("Errors", "No errors reported."),
+        Severity::Warning => ("Warnings", "No warnings reported."),
+    };
+    let kind = severity.as_str();
+    let extra = if count == 0 { " empty-group" } else { "" };
+    writeln!(
+        out,
+        r#"<details class="group {kind}{extra}" id="{kind}-findings" open><summary>{label} ({count})</summary>"#
+    )?;
+    if count == 0 {
+        writeln!(out, r#"<p class="empty-note">{empty}</p>"#)?;
+    }
+    for Issue {
+        code,
+        path: issue_path,
+        message,
+        ..
+    } in report
+        .issues
+        .iter()
+        .filter(|issue| issue.severity == severity)
+    {
+        write!(
+            out,
+            r#"<div class="entry"><span class="badge {kind}">{kind}</span><code class="issue-code">"#
+        )?;
+        text(out, code)?;
+        write!(out, "</code>")?;
+        path(out, issue_path)?;
+        write!(out, r#"<p class="message">"#)?;
+        text(out, message)?;
+        writeln!(out, "</p></div>")?;
+    }
+    writeln!(out, "</details>")
+}
+
+pub(crate) fn write_html(out: &mut impl Write, report: &ScanReport) -> io::Result<()> {
+    let warnings = report
+        .issues
+        .iter()
+        .filter(|issue| issue.severity == Severity::Warning)
+        .count();
+    let errors = report.issues.len() - warnings;
+    let (status_class, status, explanation) = if !report.complete {
+        ("error", "INCOMPLETE · scan could not finish (exit 2)",
+         "The entries, findings and PNG metadata below describe only the observed subset. Resolve the incomplete checks before relying on this report.")
+    } else if !report.issues.is_empty() {
+        (
+            "warning",
+            "FINDINGS · review required (exit 1)",
+            "Review the findings against your project's needs and rerun the check.",
+        )
+    } else if report.assets.is_empty() {
+        ("empty", "COMPLETE · no PNG metadata records (exit 0)",
+         "No findings, but no PNG metadata records were found. Choose your asset folder if you meant to check PNG files.")
+    } else {
+        (
+            "pass",
+            "PASS · no findings (exit 0)",
+            "No findings in the metadata and policy checks performed.",
+        )
+    };
+    write!(out, "{HEADER}")?;
+    writeln!(
+        out,
+        r#"<p class="status {status_class}" id="scan-status">{status}</p><p class="scope">{explanation}</p><dl class="metrics">"#
+    )?;
+    metric(out, "", "Directory entries checked", report.entries_seen)?;
+    metric(out, "", "PNG metadata records", report.assets.len())?;
+    metric(
+        out,
+        if errors == 0 { "" } else { "error" },
+        "Errors",
+        errors,
+    )?;
+    metric(
+        out,
+        if warnings == 0 { "" } else { "warning" },
+        "Warnings",
+        warnings,
+    )?;
+    writeln!(
+        out,
+        r##"</dl><nav class="jump" aria-label="Report sections"><a href="#error-findings">Errors ({errors})</a><a href="#warning-findings">Warnings ({warnings})</a><a href="#inventory">PNG inventory ({})</a></nav></header>"##,
+        report.assets.len()
+    )?;
+    writeln!(
+        out,
+        r#"<section class="panel" aria-labelledby="findings-title"><h2 id="findings-title">Findings</h2><p class="hint">Grouped by severity, ordered by relative path within each group. Expand or collapse a group to review its findings.</p>"#
+    )?;
+    group(out, report, Severity::Error, errors)?;
+    group(out, report, Severity::Warning, warnings)?;
+    writeln!(
+        out,
+        r#"</section><section class="panel" id="inventory" aria-labelledby="inventory-title"><h2 id="inventory-title">PNG metadata inventory</h2><p class="hint" id="inventory-hint">Only successfully read PNG headers, ordered by relative path. Sizes are file metadata bytes, not decoded memory."#
+    )?;
+    if !report.complete {
+        write!(out, " Observed subset only — the scan was incomplete.")?;
+    }
+    writeln!(out, "</p>")?;
+    if report.assets.is_empty() {
+        writeln!(
+            out,
+            r#"<p class="empty-note">No PNG metadata records in this report.</p>"#
+        )?;
+    } else {
+        writeln!(
+            out,
+            r#"<details class="inventory-details" open><summary>Metadata records ({})</summary><div class="inventory-content"><table aria-labelledby="inventory-title" aria-describedby="inventory-hint"><colgroup><col><col class="metadata"></colgroup><thead><tr><th scope="col">Relative path</th><th scope="col">Width × height / bytes</th></tr></thead><tbody>"#,
+            report.assets.len()
+        )?;
+        for asset in &report.assets {
+            write!(out, "<tr><td>")?;
+            path(out, &asset.path)?;
+            writeln!(
+                out,
+                r#"</td><td class="metadata-value"><span class="number dimensions">{} × {} px</span><span class="number byte-size">{} bytes</span></td></tr>"#,
+                asset.width, asset.height, asset.bytes
+            )?;
+        }
+        writeln!(out, "</tbody></table></div></details>")?;
+    }
+    writeln!(
+        out,
+        r#"</section>
+<footer class="notes"><p><strong>Scope:</strong> PNG header and metadata checks only; no complete pixel decoding, GPU memory estimate or platform certification. Paths are relative to the scan root. Control characters are shown as escapes. This report is static and does not load or embed artwork, connect to a service, or write files.</p></footer>
+</main></body></html>"#
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn escape_untrusted_markup_and_invisible_controls() {
+        let mut bytes = Vec::new();
+        text(
+            &mut bytes,
+            "<svg onload=\"x\">'&\n\u{0085}\u{202e}\u{feff}한글",
+        )
+        .unwrap();
+        assert_eq!(
+            String::from_utf8(bytes).unwrap(),
+            "&lt;svg onload=&quot;x&quot;&gt;&#39;&amp;\\n\\u{85}\\u{202e}\\u{feff}한글"
+        );
+    }
+
+    #[test]
+    fn broken_writer_is_a_report_failure() {
+        struct Broken;
+        impl Write for Broken {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                Err(io::Error::new(io::ErrorKind::BrokenPipe, "fixture"))
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        assert_eq!(
+            write_html(&mut Broken, &ScanReport::default())
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::BrokenPipe
+        );
+    }
+}
