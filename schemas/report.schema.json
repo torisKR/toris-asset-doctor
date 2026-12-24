@@ -1,0 +1,73 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Toris Asset Doctor scan report",
+  "description": "Schema 1 is the default PNG metadata inventory. Opt-in byte comparison (--duplicates) yields schema 2. Invalid command arguments and output failures may produce no JSON report.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "complete", "entries_seen", "assets", "issues"],
+  "properties": {
+    "schema_version": { "type": "integer", "enum": [1, 2] },
+    "complete": { "type": "boolean" },
+    "entries_seen": { "type": "integer", "minimum": 0, "maximum": 20000 },
+    "assets": { "type": "array", "items": { "$ref": "#/$defs/asset" } },
+    "issues": { "type": "array", "items": { "$ref": "#/$defs/issue" } },
+    "duplicate_scan": { "$ref": "#/$defs/duplicateScan" }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "schema_version": { "const": 1 } } },
+      "then": { "not": { "required": ["duplicate_scan"] } },
+      "else": { "required": ["duplicate_scan"] }
+    },
+    {
+      "if": { "properties": { "complete": { "const": false } } },
+      "then": { "properties": { "duplicate_scan": { "properties": { "complete": { "const": false } } } } },
+      "else": { "properties": { "duplicate_scan": { "properties": { "complete": { "const": true } } } } }
+    }
+  ],
+  "$defs": {
+    "asset": {
+      "type": "object", "additionalProperties": false,
+      "required": ["path", "width", "height", "bytes"],
+      "properties": {
+        "path": { "type": "string", "minLength": 1 },
+        "width": { "type": "integer", "minimum": 1, "maximum": 2147483647 },
+        "height": { "type": "integer", "minimum": 1, "maximum": 2147483647 },
+        "bytes": { "type": "integer", "minimum": 33 }
+      }
+    },
+    "issue": {
+      "type": "object", "additionalProperties": false,
+      "required": ["severity", "code", "path", "message"],
+      "properties": {
+        "severity": { "enum": ["error", "warning"] },
+        "code": { "type": "string", "minLength": 1 },
+        "path": { "type": "string" },
+        "message": { "type": "string" }
+      }
+    },
+    "group": {
+      "type": "object", "additionalProperties": false,
+      "required": ["bytes_per_file", "paths"],
+      "properties": {
+        "bytes_per_file": { "type": "integer", "minimum": 33 },
+        "paths": {
+          "type": "array", "minItems": 2, "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "duplicateScan": {
+      "type": "object", "additionalProperties": false,
+      "required": ["complete", "groups", "bytes_read", "comparisons"],
+      "properties": {
+        "complete": { "type": "boolean" },
+        "groups": { "type": "array", "items": { "$ref": "#/$defs/group" } },
+        "bytes_read": { "type": "integer", "minimum": 0, "maximum": 67108864 },
+        "comparisons": { "type": "integer", "minimum": 0, "maximum": 16384 }
+      },
+      "if": { "properties": { "complete": { "const": false } } },
+      "then": { "properties": { "groups": { "maxItems": 0 } } }
+    }
+  }
+}

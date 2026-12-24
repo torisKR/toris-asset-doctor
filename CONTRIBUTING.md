@@ -11,9 +11,10 @@ cargo fmt --all -- --check
 cargo test --locked --offline
 cargo run --locked --offline -- scan examples/demo/clean
 cargo run --locked --offline -- scan examples/demo/oversized
+cargo run --locked --offline -- scan examples/duplicates --duplicates
 ```
 
-The clean example should exit 0. The oversized example intentionally exits 1; that is a successful detection, not a failing example. A report with exit 2 is incomplete or invalid and must not count as a clean scan.
+The clean example should exit 0. The oversized and optional byte-identical file examples intentionally exit 1; that is a successful detection, not a failing example. A report with exit 2 is incomplete or invalid and must not count as a clean scan.
 
 ## Report a bug
 
@@ -29,6 +30,6 @@ Keep the initial product small:
 - Preserve the documented exit-code contract and versioned JSON structure.
 - Keep examples original and small. Update the other language summaries when the core workflow or behavior changes.
 
-The [example generator](examples/make_demo.py) uses only Python's standard library. Its three PNGs are already included, so you do not need Python to build or scan them.
+The [basic example generator](examples/make_demo.py) and [duplicate example generator](examples/make_duplicate_demo.py) use only Python's standard library. Their PNGs are already included, so you do not need Python to build or scan them.
 
 By contributing original code or assets, ensure you have the right to contribute them under the project's [MIT license](LICENSE).

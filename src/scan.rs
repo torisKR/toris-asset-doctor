@@ -32,7 +32,7 @@ const PNG_SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 const PNG_HEADER_BYTES: usize = 33;
 const PNG_MAX_DIMENSION: u32 = (1 << 31) - 1;
 
-fn linked(md: &Metadata) -> bool {
+pub(crate) fn linked(md: &Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -46,7 +46,7 @@ fn linked(md: &Metadata) -> bool {
 // Reject links at every supplied root component, including ancestors and
 // links followed by a trailing separator or ".". Do not canonicalize a
 // symlink alias into a different project. A user can supply the real path.
-fn checked_root(requested: &Path) -> Result<PathBuf, String> {
+pub(crate) fn checked_root(requested: &Path) -> Result<PathBuf, String> {
     if requested.as_os_str().is_empty() {
         return Err("Choose an existing project directory.".into());
     }
@@ -111,7 +111,7 @@ fn checked_root(requested: &Path) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-fn safe_component(name: &OsStr) -> Option<&str> {
+pub(crate) fn safe_component(name: &OsStr) -> Option<&str> {
     let text = name.to_str()?;
     // A Unix filename can contain a backslash or terminal escape code. Do
     // not pretend it is a Windows separator or emit a lossy, ambiguous name.
@@ -178,6 +178,7 @@ struct Scanner<'a> {
     report: ScanReport,
     limits: &'a Limits,
     stopped: bool,
+    evidence: Option<crate::duplicate_files::Evidence>,
 }
 
 impl Scanner<'_> {
@@ -199,29 +200,52 @@ impl Scanner<'_> {
             );
             return;
         }
+        let observed = self.evidence.is_some();
         let read = (|| -> io::Result<(Metadata, [u8; PNG_HEADER_BYTES])> {
             let mut file = File::open(path)?;
             let current = file.metadata()?;
             if linked(&current) || !current.is_file() || current.len() != md.len() {
                 return Err(io::Error::other("File changed during the scan."));
             }
+            if observed {
+                crate::duplicate_files::verify_header_source(rel, &md, &current)
+                    .map_err(|_| io::Error::other("File changed during the scan."))?;
+            }
             let mut bytes = [0; PNG_HEADER_BYTES];
             file.read_exact(&mut bytes)?;
             // Detect obvious concurrent truncation. The scan assumes a
             // quiescent tree; these checks are not a complete race defense.
-            if file.metadata()?.len() != current.len() {
+            let after = file.metadata()?;
+            if after.len() != current.len() {
                 return Err(io::Error::other("File changed during the scan."));
+            }
+            if observed {
+                crate::duplicate_files::verify_header_source(rel, &current, &after)
+                    .map_err(|_| io::Error::other("File changed during the scan."))?;
             }
             Ok((current, bytes))
         })();
         match read {
             Ok((md, bytes)) => match parse_header(&bytes) {
-                Ok(header) => self.report.assets.push(Asset {
-                    path: rel.to_owned(),
-                    width: header.width,
-                    height: header.height,
-                    bytes: md.len(),
-                }),
+                Ok(header) => {
+                    if let Some(evidence) = self.evidence.as_mut() {
+                        if let Err(failure) =
+                            evidence.observe_file(rel, &md, header.width, header.height)
+                        {
+                            self.incomplete(
+                                failure.code,
+                                &failure.path,
+                                "Could not bind the PNG header to its original file metadata.",
+                            );
+                        }
+                    }
+                    self.report.assets.push(Asset {
+                        path: rel.to_owned(),
+                        width: header.width,
+                        height: header.height,
+                        bytes: md.len(),
+                    });
+                }
                 Err(message) => self.warn("PNG_HEADER_INVALID", rel, message),
             },
             Err(_) => self.incomplete(
@@ -233,6 +257,27 @@ impl Scanner<'_> {
     }
 
     fn visit_directory(&mut self, path: &Path, rel: &str, depth: usize) {
+        if let Some(evidence) = self.evidence.as_mut() {
+            let md = match fs::symlink_metadata(path) {
+                Ok(md) => md,
+                Err(_) => {
+                    self.incomplete(
+                        "DUPLICATE_STAT_FAILED",
+                        rel,
+                        "Could not capture original directory metadata.",
+                    );
+                    return;
+                }
+            };
+            if let Err(failure) = evidence.observe_dir(rel, &md) {
+                self.incomplete(
+                    failure.code,
+                    &failure.path,
+                    "Could not bind the original directory metadata.",
+                );
+                return;
+            }
+        }
         let entries = match fs::read_dir(path) {
             Ok(entries) => entries,
             Err(_) => {
@@ -334,6 +379,22 @@ impl Scanner<'_> {
 /// not treat a partial report as a clean scan. No symlink-target paths or
 /// file contents are included in errors or reports.
 pub fn scan(root: &Path, limits: &Limits) -> Result<ScanReport, String> {
+    analyze(root, limits, false).map(|scanner| scanner.0)
+}
+
+pub(crate) fn scan_observed(
+    root: &Path,
+    limits: &Limits,
+) -> Result<(ScanReport, crate::duplicate_files::Evidence), String> {
+    analyze(root, limits, true)
+        .map(|(report, evidence)| (report, evidence.expect("observed scan has evidence")))
+}
+
+fn analyze(
+    root: &Path,
+    limits: &Limits,
+    observed: bool,
+) -> Result<(ScanReport, Option<crate::duplicate_files::Evidence>), String> {
     if !(1..=MAX_ENTRIES).contains(&limits.max_entries) || limits.max_depth > MAX_DEPTH {
         return Err("Scan limits must use 1–20,000 entries and 0–32 directory levels.".into());
     }
@@ -342,10 +403,11 @@ pub fn scan(root: &Path, limits: &Limits) -> Result<ScanReport, String> {
         report: ScanReport::default(),
         limits,
         stopped: false,
+        evidence: observed.then(crate::duplicate_files::Evidence::default),
     };
     scanner.visit_directory(&root, ".", 0);
     scanner.report.sort();
-    Ok(scanner.report)
+    Ok((scanner.report, scanner.evidence))
 }
 
 #[cfg(test)]

@@ -2,7 +2,7 @@
 
 # Toris Asset Doctor
 
-**Spot costly PNG mistakes before your game or app ships.** A small, offline Rust command-line tool that inventories PNG assets and flags common portability and asset-budget problems, without changing your artwork.
+**Spot costly PNG mistakes before your game or app ships.** A small, offline Rust command-line tool that inventories PNG assets and flags common portability and asset-budget problems, without changing your artwork. An optional check also finds byte-identical PNG files.
 
 English · [한국어](docs/README.ko.md) · [日本語](docs/README.ja.md) · [简体中文](docs/README.zh-CN.md) · [Français](docs/README.fr.md)
 
@@ -43,7 +43,7 @@ toris-asset-doctor scan "My Game/Assets"
 
 Replace `"My Game/Assets"` with the real folder path. Quotes keep paths containing spaces together. If the folder is in another project, use its real absolute path, or open a terminal in that project and scan `./Assets`. Parent traversal (`..`) and root paths that contain a symbolic link or reparse point are intentionally rejected. If the installed command is not found, open a new terminal and make sure Cargo's binary directory (normally `.cargo/bin` in your home folder) is on your PATH. You can also keep using `cargo run --locked --offline -- scan ...` directly from the checkout.
 
-The scan is local and read-only. There is no account, API key, upload, project setup or automatic asset rewrite. Source installation is the available method described here; published binaries and package-manager channels are not assumed.
+The scan is read-only; the tool makes no network requests of its own. Choose a local folder if your OS also has network-mounted drives. There is no account, API key, upload, project setup or automatic asset rewrite. Source installation is the available method described here; published binaries and package-manager channels are not assumed.
 
 ## What gets checked?
 
@@ -56,7 +56,53 @@ The scan is local and read-only. There is no account, API key, upload, project s
 
 Thresholds are advisory, not platform certification. Exactly 4,096 pixels and exactly 8 MiB do not trigger these warnings. A file may have more than one finding. Mixed-case path collisions can only be detected when both files actually coexist in the scanned tree. They are not checked against the Git index or by Unicode normalization; a case-sensitive working tree or CI can expose such conflicts before someone checks out the assets on a case-insensitive filesystem.
 
-Every recognized PNG in the inventory has a relative path, width, height and file size. The tool inspects PNG headers, not complete images: it does not decompress pixels, verify PNG CRCs, detect duplicate image content, calculate GPU memory, validate sprite grids or certify app-store submission requirements. JPEG, WebP, SVG and other formats are not checked in this version.
+Every recognized PNG in the inventory has a relative path, width, height and file size. The tool inspects PNG headers, not complete images: it does not decompress pixels, verify PNG CRCs, compare rendered pixels, calculate GPU memory, validate sprite grids or certify app-store submission requirements. JPEG, WebP, SVG and other formats are not checked in this version.
+
+## Optional: find byte-identical files
+
+A game team might export the same gem icon to both the inventory and the shop. To inspect suspected copies, add `--duplicates`:
+
+```sh
+cargo run --locked --offline -- scan examples/duplicates --duplicates
+```
+
+This separate demo contains three 16 × 16 PNGs of exactly the same file size. `inventory/gem.png` and `shop/gem.png` contain exactly the same bytes. `shop/gem_with_note.png` decodes to the same pixels but has a different PNG text comment, so it must not be grouped with them. Expect one duplicate finding and exit **1**. Without `--duplicates`, the same folder has no duplicate findings.
+
+Actual report (exit code 1):
+
+```text
+Toris Asset Doctor | local PNG preflight
+Checked 5 directory entries; 3 PNG metadata record(s).
+warning [PNG_DUPLICATE_BYTES] inventory/gem.png: 2 paths contain byte-identical PNG files. Review whether each is needed.
+0 error(s), 1 warning(s). Review the files and run the check again.
+Exact-byte duplicate groups: 1.
+Group 1 (180 bytes per file):
+  inventory/gem.png
+  shop/gem.png
+Duplicate comparison: 720 aggregate bytes read, 2 pair comparison(s).
+Byte identity is not a deletion recommendation. Review project references; no files deleted.
+Use --json for per-file dimensions, byte sizes, and duplicate groups.
+Read-only check; no files changed. This is not a full image decoder.
+```
+
+To check your own assets after installation, use `toris-asset-doctor scan "My Game/Assets" --duplicates`. The optional pass considers only files recognized by the PNG header scan. It compares complete file bytes, not visual similarity. It reports `PNG_DUPLICATE_BYTES` once per group whose files contain exactly the same bytes. Review all references to the assets before changing anything: even files with identical bytes may be intentionally separate. A group is not proof that deleting a file is safe or that disk space is reclaimable (for example, paths can refer to hard-linked files).
+
+For large folders, the additional duplicate comparison work is bounded: at most **64 MiB** (67,108,864 bytes) of file payload read cumulatively across both sides of comparisons, and at most **16,384** pairs compared. Header-inspection reads are not included in that duplicate byte total. If the requested comparisons cannot finish within those budgets, or the pass fails for another reason, it withholds all groups and exits **2**. Scan a narrower folder, but remember that comparing separate folders independently cannot find copies across them.
+
+### Duplicate reports for automation
+
+```sh
+cargo run --locked --offline -- scan examples/duplicates --duplicates --json
+```
+
+The ordinary `--json` report remains schema version 1. With `--duplicates --json`, the report is schema version 2 and adds the fields below (see the [JSON report schema](schemas/report.schema.json) for the machine contract):
+
+- `duplicate_scan.complete`: whether the requested duplicate pass completed.
+- `duplicate_scan.groups`: groups of byte-identical paths, each with `bytes_per_file` and `paths` (relative to the scan root).
+- `duplicate_scan.bytes_read`: cumulative bytes actually read across both comparison sides, not the group's size or a savings estimate.
+- `duplicate_scan.comparisons`: number of file pairs compared.
+
+On an incomplete duplicate pass, `duplicate_scan.complete` is false and `groups` is empty. Never interpret that empty array as a finding-free result. Exit code 2 takes precedence over duplicate warnings.
 
 ## Use in a project or CI
 
@@ -66,7 +112,7 @@ toris-asset-doctor scan "My Game/Assets" --max-entries 5000 --max-depth 16
 toris-asset-doctor --help
 ```
 
-The normal output is for people; `--json` produces a machine-readable report (schema version 1) containing the scan's completeness flag, entry count, asset inventory and findings. Redirect it to a report file only if you choose to do so.
+The normal output is for people; `--json` without `--duplicates` produces a machine-readable report (schema version 1) containing the scan's completeness flag, entry count, asset inventory and findings. Redirect it to a report file only if you choose to do so.
 
 | Exit code | Meaning |
 | --- | --- |
@@ -86,7 +132,7 @@ Check the PNG count as well as the exit code: a folder with no matching PNGs can
 
 ## Included examples and contributing
 
-All demo PNGs are generated locally by [the example generator](examples/make_demo.py), which only needs Python 3 if you want to regenerate them. Running the CLI does **not** require Python.
+The basic demo PNGs are generated locally by [the example generator](examples/make_demo.py); [the duplicate demo generator](examples/make_duplicate_demo.py) adds its own harmless text metadata to the original gem PNG. Both only need Python 3 if you want to regenerate them. Running the CLI does **not** require Python.
 
 See [CONTRIBUTING](CONTRIBUTING.md) for development, tests and issue reports.
 
