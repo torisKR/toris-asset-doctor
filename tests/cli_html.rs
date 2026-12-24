@@ -297,3 +297,74 @@ fn opted_in_jpeg_paths_use_the_same_literal_path_note() {
     assert!(json.contains(r#""schema_version":3"#));
     assert!(!json.contains("Path note"));
 }
+
+#[test]
+fn long_section_return_links_are_independent_and_html_only() {
+    let f = Fixture::new();
+    let link =
+        r##"<p class="section-return"><a href="#report-title">Back to report summary</a></p>"##;
+    for (name, inventory, errors, extra_warning, expected) in [
+        ("short", 19, 19, false, (0, 0, 0)),
+        ("warnings-only", 19, 19, true, (0, 1, 0)),
+        ("long", 20, 20, false, (1, 1, 1)),
+        ("longer", 21, 21, false, (1, 1, 1)),
+    ] {
+        let root = f.0.join(name);
+        fs::create_dir(&root).unwrap();
+        for i in 0..inventory {
+            fs::write(root.join(format!("texture-{i:02}.png")), header(4097, 1)).unwrap();
+        }
+        for i in 0..errors {
+            // Actual JPEG header cap creates an incomplete/error finding.
+            let mut capped = b"\xff\xd8".to_vec();
+            capped.extend([0xff; 4097]);
+            capped.extend_from_slice(&include_bytes!("fixtures/jpeg/baseline-exif.jpg")[2..]);
+            fs::write(root.join(format!("capped-{i:02}.jpg")), capped).unwrap();
+        }
+        if extra_warning {
+            fs::write(root.join("bad.png"), b"bad").unwrap();
+        }
+        let result = f.html(&["scan", name, "--jpeg", "--html"], 2);
+        assert!(result.contains(r#"<h1 id="report-title" tabindex="-1">"#));
+        let error_group = result
+            .split_once(r#"id="error-findings""#)
+            .unwrap()
+            .1
+            .split_once("</details>")
+            .unwrap()
+            .0;
+        let warning_group = result
+            .split_once(r#"id="warning-findings""#)
+            .unwrap()
+            .1
+            .split_once("</details>")
+            .unwrap()
+            .0;
+        let inventory_group = result
+            .split_once(r#"class="inventory-details""#)
+            .unwrap()
+            .1
+            .split_once("</details>")
+            .unwrap()
+            .0;
+        for (group, count) in [
+            (error_group, expected.0),
+            (warning_group, expected.1),
+            (inventory_group, expected.2),
+        ] {
+            assert_eq!(group.matches(link).count(), count);
+            if count == 1 {
+                assert!(group.trim_end().ends_with(link));
+            }
+        }
+        for args in [
+            &["scan", name, "--jpeg"][..],
+            &["scan", name, "--jpeg", "--json"][..],
+        ] {
+            let output = f.run(args, 2);
+            assert!(!String::from_utf8(output.stdout)
+                .unwrap()
+                .contains("Back to report summary"));
+        }
+    }
+}

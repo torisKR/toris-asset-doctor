@@ -33,10 +33,11 @@ h2{font-size:1.25rem;line-height:1.35}
 .metric dt{font-weight:650}.metric dd{font-size:1.65rem;font-weight:720;font-variant-numeric:tabular-nums;line-height:1.35}
 .metric.warning dd{color:var(--warn)}.metric.error dd{color:var(--bad)}
 .jump{display:flex;flex-wrap:wrap;gap:7px;margin-top:12px}
-.jump a{color:var(--teal);font-weight:700;text-decoration:none;border:1px solid var(--line);padding:9px 12px;min-height:44px;display:inline-flex;align-items:center;border-radius:6px}
-.jump a:hover{background:#e6f2f1;text-decoration:underline}
-a:focus-visible,summary:focus-visible{outline:3px solid #1f5bbb;outline-offset:3px}
-section[id],details[id]{scroll-margin-top:12px}
+.section-return{padding:12px 14px}
+.jump a,.section-return a{color:var(--teal);font-weight:700;text-decoration:none;border:1px solid var(--line);padding:9px 12px;min-height:44px;display:inline-flex;align-items:center;border-radius:6px}
+.jump a:hover,.section-return a:hover{background:#e6f2f1;text-decoration:underline}
+a:focus-visible,summary:focus-visible,#report-title:focus{outline:3px solid #1f5bbb;outline-offset:3px}
+section[id],details[id],#report-title{scroll-margin-top:12px}
 .panel>.hint{margin-top:5px}
 .group,.inventory-details{border:1px solid var(--line);border-radius:8px;margin-top:12px}
 summary{cursor:pointer;font-weight:730;padding:10px 12px;min-height:44px;overflow-wrap:anywhere}
@@ -58,18 +59,19 @@ th,td{text-align:left;vertical-align:top;padding:8px;border-bottom:1px solid var
 th{color:var(--muted);font-size:.84rem}.metadata-value,th:last-child{text-align:right}
 .metadata-value span{display:block}.byte-size{color:var(--muted)}tbody tr:last-child td{border-bottom:0}
 .notes{font-size:.88rem}
+@media print{.section-return{display:none}#report-title:focus{outline:none}}
 @media(max-width:470px){.metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.hero,.panel,.notes{border-radius:8px}.jump a{flex:1 1 104px;justify-content:center}.inventory-content{padding:0 4px}th,td{padding:7px 4px;font-size:.82rem}col.metadata{width:46%}}
 </style></head><body><main>
 <header class="hero" aria-labelledby="report-title">
 "#;
 
 const HEADER_END: &str = r#"<p class="eyebrow">TORIS / ASSET DOCTOR · LOCAL PNG PREFLIGHT</p>
-<h1 id="report-title">Asset Doctor report</h1>
+<h1 id="report-title" tabindex="-1">Asset Doctor report</h1>
 <p class="lead">Review PNG metadata and portability or budget findings before your app or game ships.</p>
 "#;
 
 const HEADER_END_MIXED: &str = r#"<p class="eyebrow">TORIS / ASSET DOCTOR · LOCAL PNG/JPEG PREFLIGHT</p>
-<h1 id="report-title">Asset Doctor report</h1>
+<h1 id="report-title" tabindex="-1">Asset Doctor report</h1>
 <p class="lead">Review PNG/JPEG header metadata and portability or budget findings before your app or game ships.</p>
 "#;
 
@@ -209,6 +211,20 @@ fn metric(out: &mut impl Write, class: &str, label: &str, count: usize) -> io::R
     )
 }
 
+// Keep short sections compact, while providing an in-flow return action at
+// the end of a longer list. This is only a presentation threshold.
+const RETURN_LINK_MIN_ROWS: usize = 20;
+
+fn section_return(out: &mut impl Write, count: usize) -> io::Result<()> {
+    if count >= RETURN_LINK_MIN_ROWS {
+        writeln!(
+            out,
+            r##"<p class="section-return"><a href="#report-title">Back to report summary</a></p>"##
+        )?;
+    }
+    Ok(())
+}
+
 fn group(
     out: &mut impl Write,
     report: &ScanReport,
@@ -249,6 +265,7 @@ fn group(
         text(out, message)?;
         writeln!(out, "</p></div>")?;
     }
+    section_return(out, count)?;
     writeln!(out, "</details>")
 }
 
@@ -384,7 +401,9 @@ pub(crate) fn write_html(out: &mut impl Write, report: &ScanReport) -> io::Resul
                 asset.width, asset.height, asset.bytes
             )?;
         }
-        writeln!(out, "</tbody></table></div></details>")?;
+        write!(out, "</tbody></table></div>")?;
+        section_return(out, report.assets.len())?;
+        writeln!(out, "</details>")?;
     }
     let note = if report.include_jpeg {
         "PNG/JPEG header and metadata checks only; no complete pixel decoding, EXIF orientation, CRC validation, GPU memory estimate or platform certification."

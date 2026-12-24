@@ -46,6 +46,12 @@ The summary, severity groups and metadata inventory use ordinary links and
 expand/collapse controls that also work by keyboard. The entire scan result
 is already in the file; the controls do not start another scan.
 
+Each expanded findings group or metadata inventory with at least 20 rows
+has a **Back to report summary** link after its last row. It returns to the
+report title and focus; press Tab to reach the section links again. Short
+sections do not add return links. This is navigation only: no findings or
+records are hidden, reordered or limited. Return links are omitted in print.
+
 A **Path note** identifies leading or trailing ASCII spaces (U+0020) in
 individual path components, or zero-width spaces (U+200B). Component numbers
 are 1-based, counting from the scan root; U+200B positions count raw Unicode
