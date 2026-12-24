@@ -18,8 +18,31 @@ impl Default for Limits {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum ImageFormat {
+    Png,
+    Jpeg,
+}
+
+impl ImageFormat {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Png => "PNG",
+            Self::Jpeg => "JPEG",
+        }
+    }
+
+    pub fn wire(self) -> &'static str {
+        match self {
+            Self::Png => "png",
+            Self::Jpeg => "jpeg",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Asset {
+    pub format: ImageFormat,
     pub path: String,
     pub width: u32,
     pub height: u32,
@@ -74,6 +97,8 @@ impl Issue {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ScanReport {
+    /// The selected scan scope, even when no asset metadata could be read.
+    pub include_jpeg: bool,
     pub assets: Vec<Asset>,
     pub issues: Vec<Issue>,
     pub complete: bool,
@@ -83,6 +108,7 @@ pub struct ScanReport {
 impl Default for ScanReport {
     fn default() -> Self {
         Self {
+            include_jpeg: false,
             assets: Vec::new(),
             issues: Vec::new(),
             complete: true,

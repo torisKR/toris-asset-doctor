@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod cli;
+mod jpeg;
 mod model;
 mod policy;
 mod report_html;

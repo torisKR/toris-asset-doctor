@@ -1,7 +1,7 @@
-//! Advisory review budgets and portable-name checks for scanned PNG assets.
+//! Advisory review budgets and portable-name checks for scanned image assets.
 //! These budgets are not device limits and do not predict importer support.
 
-use crate::model::{Asset, Issue};
+use crate::model::{Asset, ImageFormat, Issue};
 
 const EDGE_BUDGET_PX: u32 = 4096;
 const FILE_BUDGET_BYTES: u64 = 8 * 1024 * 1024;
@@ -12,48 +12,66 @@ pub fn evaluate(assets: &[Asset]) -> Vec<Issue> {
     let mut issues = Vec::new();
     let mut names = Vec::with_capacity(assets.len());
     for asset in assets {
+        let format = asset.format.label();
         if asset.width > EDGE_BUDGET_PX || asset.height > EDGE_BUDGET_PX {
             issues.push(Issue::warning(
-                "PNG_DIMENSION_LARGE",
+                match asset.format {
+                    ImageFormat::Png => "PNG_DIMENSION_LARGE",
+                    ImageFormat::Jpeg => "JPEG_DIMENSION_LARGE",
+                },
                 &asset.path,
                 format!(
-                    "PNG is {} x {} px. Check your target texture budget for sides over {} px.",
+                    "{format} is {} x {} px. Check your target texture budget for sides over {} px.",
                     asset.width, asset.height, EDGE_BUDGET_PX
                 ),
             ));
         }
         if asset.bytes > FILE_BUDGET_BYTES {
             issues.push(Issue::warning(
-                "PNG_FILE_LARGE",
+                match asset.format {
+                    ImageFormat::Png => "PNG_FILE_LARGE",
+                    ImageFormat::Jpeg => "JPEG_FILE_LARGE",
+                },
                 &asset.path,
                 format!(
-                    "PNG is {} bytes on disk. Review files over 8 MiB for download or package size.",
+                    "{format} is {} bytes on disk. Review files over 8 MiB for download or package size.",
                     asset.bytes
                 ),
             ));
         }
-        names.push((asset.path.to_ascii_lowercase(), asset.path.as_str()));
+        names.push((
+            asset.format,
+            asset.path.to_ascii_lowercase(),
+            asset.path.as_str(),
+        ));
     }
 
     // Sort each distinct spelling once. A large collision group costs one warning
     // per path, not one per pair. Non-ASCII letters are deliberately not folded.
     names.sort_unstable();
     names.dedup();
-    for group in names.chunk_by(|left, right| left.0 == right.0) {
+    for group in names.chunk_by(|left, right| left.0 == right.0 && left.1 == right.1) {
         if group.len() > 1 {
-            for &(_, path) in group {
+            for &(format, _, path) in group {
                 // Give each file one real, distinct peer even when the group is
                 // large. Debug quoting keeps newlines and quotes unambiguous.
-                let peer = if path == group[0].1 {
-                    group[1].1
+                let peer = if path == group[0].2 {
+                    group[1].2
                 } else {
-                    group[0].1
+                    group[0].2
                 };
                 let message = format!(
-                    "{} relative PNG paths match when ASCII letter case is ignored. One matching path is {peer:?}. Rename a file or folder so the paths differ by more than case.",
-                    group.len(),
+                    "{} relative {} paths match when ASCII letter case is ignored. One matching path is {peer:?}. Rename a file or folder so the paths differ by more than case.",
+                    group.len(), format.label(),
                 );
-                issues.push(Issue::warning("PNG_PATH_CASE_COLLISION", path, message));
+                issues.push(Issue::warning(
+                    match format {
+                        ImageFormat::Png => "PNG_PATH_CASE_COLLISION",
+                        ImageFormat::Jpeg => "JPEG_PATH_CASE_COLLISION",
+                    },
+                    path,
+                    message,
+                ));
             }
         }
     }
@@ -70,6 +88,7 @@ mod tests {
 
     fn asset(path: &str, width: u32, height: u32, bytes: u64) -> Asset {
         Asset {
+            format: ImageFormat::Png,
             path: path.into(),
             width,
             height,

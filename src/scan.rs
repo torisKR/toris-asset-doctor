@@ -3,7 +3,9 @@
 //! Metadata checks are not a sandbox against concurrent path replacement.
 //! Only the first 33 bytes of each regular PNG are read (signature and IHDR
 //! including space for the CRC). No CRC, later-chunk or pixel validation.
-use crate::model::{Asset, Issue, Limits, ScanReport, MAX_DEPTH, MAX_ENTRIES};
+//! Opt-in JPEG inspection reads a bounded frame header without loading
+//! metadata payloads or decoding pixels.
+use crate::model::{Asset, ImageFormat, Issue, Limits, ScanReport, MAX_DEPTH, MAX_ENTRIES};
 use std::{
     env,
     ffi::OsStr,
@@ -131,15 +133,21 @@ fn safe_component(name: &OsStr) -> Option<&str> {
 // normalization during creation.
 // https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file
 // https://learn.microsoft.com/en-us/troubleshoot/windows-client/shell-experience/file-folder-name-whitespace-characters
-fn windows_name_issue(name: &str) -> Option<&'static str> {
+fn windows_name_issue(name: &str, format: ImageFormat) -> Option<&'static str> {
     if name
         .chars()
         .any(|c| matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*'))
     {
-        return Some("A relative PNG path component contains characters reserved by Windows. Rename the file or folder.");
+        return Some(match format {
+            ImageFormat::Png => "A relative PNG path component contains characters reserved by Windows. Rename the file or folder.",
+            ImageFormat::Jpeg => "A relative JPEG path component contains characters reserved by Windows. Rename the file or folder.",
+        });
     }
     if name.starts_with(' ') || name.ends_with([' ', '.']) {
-        return Some("A relative PNG path component starts or ends with an ASCII space or ends with a period. Ordinary Windows paths may normalize these names; rename the file or folder.");
+        return Some(match format {
+            ImageFormat::Png => "A relative PNG path component starts or ends with an ASCII space or ends with a period. Ordinary Windows paths may normalize these names; rename the file or folder.",
+            ImageFormat::Jpeg => "A relative JPEG path component starts or ends with an ASCII space or ends with a period. Ordinary Windows paths may normalize these names; rename the file or folder.",
+        });
     }
     let stem = name
         .split('.')
@@ -158,7 +166,10 @@ fn windows_name_issue(name: &str) -> Option<&'static str> {
             )
         })
     }) {
-        return Some("A relative PNG path component is a reserved Windows device name, even with an extension. Rename the file or folder.");
+        return Some(match format {
+            ImageFormat::Png => "A relative PNG path component is a reserved Windows device name, even with an extension. Rename the file or folder.",
+            ImageFormat::Jpeg => "A relative JPEG path component is a reserved Windows device name, even with an extension. Rename the file or folder.",
+        });
     }
     None
 }
@@ -175,7 +186,7 @@ pub(crate) fn windows_component_supported(name: &OsStr) -> bool {
     let mut components = Path::new(name).components();
     matches!(components.next(), Some(Component::Normal(part)) if part == name)
         && components.next().is_none()
-        && windows_name_issue(text).is_none()
+        && windows_name_issue(text, ImageFormat::Png).is_none()
 }
 
 fn relative(parent: &str, name: &str) -> String {
@@ -191,6 +202,21 @@ fn png_name(name: &OsStr) -> bool {
         .extension()
         .and_then(OsStr::to_str)
         .is_some_and(|extension| extension.eq_ignore_ascii_case("png"))
+}
+
+fn jpeg_name(name: &OsStr) -> bool {
+    Path::new(name)
+        .extension()
+        .and_then(OsStr::to_str)
+        .is_some_and(|extension| {
+            extension.eq_ignore_ascii_case("jpg") || extension.eq_ignore_ascii_case("jpeg")
+        })
+}
+
+#[cfg(not(windows))]
+fn jpeg_like_after_windows_trim(name: &str) -> bool {
+    let trimmed = name.trim_end_matches([' ', '.']);
+    trimmed != name && jpeg_name(OsStr::new(trimmed))
 }
 
 // A literal .png extension still defines the inventory. A regular Unix
@@ -281,6 +307,7 @@ impl Scanner<'_> {
         match read {
             Ok((md, bytes)) => match parse_header(&bytes) {
                 Ok(header) => self.report.assets.push(Asset {
+                    format: ImageFormat::Png,
                     path: rel.to_owned(),
                     width: header.width,
                     height: header.height,
@@ -292,6 +319,49 @@ impl Scanner<'_> {
                 "IO_ERROR",
                 rel,
                 "Could not read the PNG header or the file changed during scanning.",
+            ),
+        }
+    }
+
+    fn scan_jpeg(&mut self, path: &Path, rel: &str, md: Metadata) {
+        use crate::jpeg::{inspect, HeaderError};
+        let read = (|| {
+            let mut file = File::open(path).map_err(|_| HeaderError::Io)?;
+            let current = file.metadata().map_err(|_| HeaderError::Io)?;
+            if linked(&current) || !current.is_file() || current.len() != md.len() {
+                return Err(HeaderError::Io);
+            }
+            // Inspect only the bounded frame header; never decode pixels or
+            // load APP/EXIF payloads, and recheck the handle's metadata even
+            // when inspection returns an invalid/unsupported header finding.
+            let header = inspect(&mut file, current.len());
+            let after = file.metadata().map_err(|_| HeaderError::Io)?;
+            if linked(&after) || !after.is_file() || after.len() != current.len() {
+                return Err(HeaderError::Io);
+            }
+            header.map(|(width, height)| (width, height, current.len()))
+        })();
+        match read {
+            Ok((width, height, bytes)) => self.report.assets.push(Asset {
+                format: ImageFormat::Jpeg,
+                path: rel.to_owned(),
+                width,
+                height,
+                bytes,
+            }),
+            Err(HeaderError::Invalid(message)) => self.warn("JPEG_HEADER_INVALID", rel, message),
+            Err(HeaderError::Unsupported(message)) => {
+                self.warn("JPEG_HEADER_UNSUPPORTED", rel, message)
+            }
+            Err(HeaderError::Limit) => self.incomplete(
+                "JPEG_HEADER_LIMIT",
+                rel,
+                "JPEG frame header inspection reached a limit (1 MiB offset, 1024 markers, or 4096 fill bytes). No dimensions reported.",
+            ),
+            Err(HeaderError::Io) => self.incomplete(
+                "IO_ERROR",
+                rel,
+                "Could not read the JPEG frame header or the file changed during scanning.",
             ),
         }
     }
@@ -388,6 +458,7 @@ impl Scanner<'_> {
                 }
             } else if md.is_file() {
                 let is_png = png_name(&name);
+                let is_jpeg = self.report.include_jpeg && jpeg_name(&name);
                 #[cfg(not(windows))]
                 if is_png {
                     // Keep the inventory and header findings for actually
@@ -395,7 +466,10 @@ impl Scanner<'_> {
                     // relative path, including ancestors, even if IHDR is
                     // malformed. Emit at most one Windows-name warning per
                     // PNG path, from the first incompatible component.
-                    if let Some(message) = child_rel.split('/').find_map(windows_name_issue) {
+                    if let Some(message) = child_rel
+                        .split('/')
+                        .find_map(|component| windows_name_issue(component, ImageFormat::Png))
+                    {
                         self.warn("PNG_PATH_WINDOWS_INCOMPATIBLE", &child_rel, message);
                     }
                 } else if png_like_after_windows_trim(name_text) {
@@ -404,15 +478,36 @@ impl Scanner<'_> {
                         &child_rel,
                         "Filename would end in .png after trimming trailing ASCII spaces or periods on Windows. Rename it; this is not a literal PNG extension and its header was not inspected.",
                     );
+                } else if is_jpeg {
+                    if let Some(message) = child_rel
+                        .split('/')
+                        .find_map(|component| windows_name_issue(component, ImageFormat::Jpeg))
+                    {
+                        self.warn("JPEG_PATH_WINDOWS_INCOMPATIBLE", &child_rel, message);
+                    }
+                } else if self.report.include_jpeg && jpeg_like_after_windows_trim(name_text) {
+                    self.warn(
+                        "JPEG_PATH_WINDOWS_INCOMPATIBLE",
+                        &child_rel,
+                        "Filename would end in .jpg or .jpeg after trimming trailing ASCII spaces or periods on Windows. Rename it; this is not a literal JPEG extension and its header was not inspected.",
+                    );
                 }
                 if is_png {
                     self.scan_png(&child, &child_rel, md);
+                } else if is_jpeg {
+                    self.scan_jpeg(&child, &child_rel, md);
                 }
             } else if png_name(&name) {
                 self.warn(
                     "NON_REGULAR_SKIPPED",
                     &child_rel,
                     "Skipped a non-regular PNG entry without opening it.",
+                );
+            } else if self.report.include_jpeg && jpeg_name(&name) {
+                self.warn(
+                    "NON_REGULAR_SKIPPED",
+                    &child_rel,
+                    "Skipped a non-regular JPEG entry without opening it.",
                 );
             }
         }
@@ -425,12 +520,23 @@ impl Scanner<'_> {
 /// not treat a partial report as a clean scan. No symlink-target paths or
 /// file contents are included in errors or reports.
 pub fn scan(root: &Path, limits: &Limits) -> Result<ScanReport, String> {
+    analyze(root, limits, false)
+}
+
+pub(crate) fn scan_with_jpeg(root: &Path, limits: &Limits) -> Result<ScanReport, String> {
+    analyze(root, limits, true)
+}
+
+fn analyze(root: &Path, limits: &Limits, include_jpeg: bool) -> Result<ScanReport, String> {
     if !(1..=MAX_ENTRIES).contains(&limits.max_entries) || limits.max_depth > MAX_DEPTH {
         return Err("Scan limits must use 1–20,000 entries and 0–32 directory levels.".into());
     }
     let root = checked_root(root)?;
     let mut scanner = Scanner {
-        report: ScanReport::default(),
+        report: ScanReport {
+            include_jpeg,
+            ..ScanReport::default()
+        },
         limits,
         stopped: false,
     };
@@ -532,7 +638,10 @@ mod tests {
             " leading.png",
             "folder.",
         ] {
-            assert!(windows_name_issue(name).is_some(), "{name:?}");
+            assert!(
+                windows_name_issue(name, ImageFormat::Png).is_some(),
+                "{name:?}"
+            );
         }
         for name in [
             "COM0.png",
@@ -549,7 +658,10 @@ mod tests {
             "🎨.png",
             "\u{3000}asset.png",
         ] {
-            assert!(windows_name_issue(name).is_none(), "{name:?}");
+            assert!(
+                windows_name_issue(name, ImageFormat::Png).is_none(),
+                "{name:?}"
+            );
         }
     }
 

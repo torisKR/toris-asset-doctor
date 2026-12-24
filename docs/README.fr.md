@@ -35,6 +35,8 @@ Signature et en-tête IHDR du PNG, dimension supérieure à 4096 pixels, taille 
 
 Les chemins relatifs PNG incompatibles avec les chemins Windows ordinaires (caractères réservés, noms de périphériques, espaces ASCII initiaux ou finaux et points finaux) déclenchent également un avertissement. Les PNG lisibles sous Unix restent dans l’inventaire ; un nom qui ne se terminerait par `.png` qu’après suppression des espaces ou points finaux déclenche un avertissement sans lecture de l’en-tête. Sous Windows, un nom dangereux est ignoré et l’analyse devient incomplète.
 
-Les limites par défaut et maximales sont de 20 000 entrées et une profondeur de 32. Les liens symboliques et points d'analyse NTFS (reparse points) statiques ne sont pas suivis. Le décodage intégral des pixels, le contrôle CRC, la détection d'images en double, les autres formats et la certification pour les boutiques d'applications ne sont pas pris en charge. Utilisez un dossier de confiance qui ne change pas pendant l'analyse.
+Les limites par défaut et maximales sont de 20 000 entrées et une profondeur de 32. Les liens symboliques et points d'analyse NTFS (reparse points) statiques ne sont pas suivis. Le décodage intégral des pixels, le contrôle CRC, la détection d'images en double et la certification pour les boutiques d'applications ne sont pas pris en charge. Utilisez un dossier de confiance qui ne change pas pendant l'analyse.
+
+L’option `--jpeg` ajoute les en-têtes de trame JPEG et leurs dimensions encodées à l’analyse PNG (sans rotation EXIF ni décodage complet). La sortie PNG par défaut reste inchangée ; le JSON de ce mode utilise le schéma 3. WebP, SVG et les autres formats ne sont pas vérifiés. Voir le [guide JPEG (en anglais)](JPEG.md).
 
 Voir le [guide en anglais](../README.md) pour les options et détails. [Contribuer](../CONTRIBUTING.md) · [Licence MIT](../LICENSE)
