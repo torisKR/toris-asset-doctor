@@ -202,6 +202,157 @@ def keyboard_check(page, page_url, has_assets, mixed):
         assert page.locator("#inventory details").evaluate("node => node.open")
 
 
+def long_navigation_fixtures(base):
+    cases = []
+    for count in (19, 20, 220):
+        name = f"navigation-{count}"
+        root = base / name
+        for i in range(count):
+            # Real scanner output: each oversized PNG is one warning and one
+            # metadata record, and the capped JPEG is an incomplete error.
+            put(root, f"assets/characters/unit-{i//12:02d}/textures/frame-{i:04d}.png",
+                png(4097, 1, header_only=True))
+            put(root, f"imports/photos/background-{i:04d}.jpg",
+                b"\xff\xd8" + b"\xff" * 4097 + jpeg_frame(1, 1))
+        cases.append((name, ["--jpeg"], 2, (count, count, count)))
+    root = base / "navigation-clean"
+    for i in range(20):
+        put(root, f"ui/icons/icon-{i:02d}.png", png(2, 3))
+    cases.append(("navigation-clean", [], 0, (0, 0, 20)))
+    return cases
+
+
+def summary_return_check(page, url):
+    title = page.locator("#report-title")
+    expect(page).to_have_url(url + "#report-title")
+    expect(title).to_be_focused()
+    bounds = title.bounding_box()
+    assert bounds and bounds["y"] >= 6
+    assert bounds["y"] + bounds["height"] <= page.viewport_size["height"]
+    assert title.evaluate("el => getComputedStyle(el).outlineStyle") == "solid"
+    assert title.evaluate("el => getComputedStyle(el).outlineWidth") == "3px"
+    page.keyboard.press("Tab")
+    expect(page.locator(".jump a").first).to_be_focused()
+
+
+def check_long_navigation(browser, base, binary):
+    activations = 0
+    cases = long_navigation_fixtures(base)
+    for name, flags, code, counts in cases:
+        tree = base / name
+        before = snapshot(tree)
+        command = ["scan", name, *flags]
+        report = json.loads(run(binary, base, command + ["--json"], code))
+        html = run(binary, base, command + ["--html"], code)
+        errors = [x for x in report["issues"] if x["severity"] == "error"]
+        warnings = [x for x in report["issues"] if x["severity"] == "warning"]
+        assert (len(errors), len(warnings), len(report["assets"])) == counts
+        output = base / (name + ".html")
+        output.write_bytes(html)
+        url = output.as_uri()
+        for width in (320, 1280):
+            page = browser.new_page(viewport={"width": width, "height": 850},
+                                    device_scale_factor=1, has_touch=width == 320)
+            requests, page_errors = [], []
+            page.on("request", lambda req: requests.append(req.url))
+            page.on("pageerror", lambda error: page_errors.append(str(error)))
+            page.goto(url)
+            expect(page.locator("#report-title")).to_have_attribute("tabindex", "-1")
+            groups = [
+                ("#error-findings", ".entry", errors),
+                ("#warning-findings", ".entry", warnings),
+                ("#inventory .inventory-details", "tbody tr", report["assets"]),
+            ]
+            assert [a.get_attribute("href") for a in page.locator("a[href]").all()] == [
+                "#error-findings", "#warning-findings", "#inventory",
+                *(["#report-title"] * sum(count >= 20 for count in counts)),
+            ]
+            for selector, rows_selector, items in groups:
+                detail = page.locator(selector)
+                rows = detail.locator(rows_selector)
+                expect(rows).to_have_count(len(items))
+                if items:
+                    for row, item in ((rows.first, items[0]), (rows.last, items[-1])):
+                        path = row.locator("code.path")
+                        expected = display_path(item["path"])
+                        assert path.text_content() == expected
+                        # A selection of the exact code text, with no link or
+                        # hidden navigation text included.
+                        selected = path.evaluate("""node => {
+                            const selection = getSelection();
+                            const range = document.createRange();
+                            range.selectNodeContents(node);
+                            selection.removeAllRanges();
+                            selection.addRange(range);
+                            const text = selection.toString();
+                            selection.removeAllRanges();
+                            return text;
+                        }""")
+                        assert selected == expected
+                link = detail.locator(":scope > .section-return > a")
+                expect(link).to_have_count(int(len(items) >= 20))
+                if len(items) < 20:
+                    continue
+                expect(link).to_have_text("Back to report summary")
+                expect(detail.locator(":scope > :last-child")).to_have_class("section-return")
+                expect(link).to_have_attribute("href", "#report-title")
+                # Real keyboard navigation: from the native summary through
+                # the sole end-of-section action to the focusable title.
+                page.goto(url)
+                summary = detail.locator(":scope > summary")
+                summary.focus()
+                page.keyboard.press("Tab")
+                expect(link).to_be_focused()
+                page.keyboard.press("Enter")
+                summary_return_check(page, url)
+                activations += 1
+                # Real touch/click from the final record without relying on
+                # Playwright to scroll a remote control into view.
+                page.goto(url)
+                rows.last.evaluate("el => el.scrollIntoView({block:'center'})")
+                bounds = link.bounding_box()
+                assert bounds and bounds["height"] >= 44
+                assert 0 <= bounds["y"] and bounds["y"] + bounds["height"] <= 850
+                x, y = bounds["x"] + bounds["width"]/2, bounds["y"] + bounds["height"]/2
+                if width == 320:
+                    page.touchscreen.tap(x, y)
+                else:
+                    page.mouse.click(x, y)
+                summary_return_check(page, url)
+                activations += 1
+                # No sticky overlay or changed disclosure semantics. A
+                # closed group hides its final action with the rest of it.
+                summary.focus()
+                page.keyboard.press("Space")
+                assert not detail.evaluate("el => el.open")
+                expect(summary).to_be_focused()
+                expect(link).to_be_hidden()
+                page.keyboard.press("Space")
+                assert detail.evaluate("el => el.open")
+                expect(link).to_be_visible()
+            title = page.locator("#report-title")
+            title.focus()
+            expect(title).to_be_focused()
+            page.emulate_media(media="print")
+            assert title.evaluate("el => getComputedStyle(el).outlineStyle") == "none"
+            for link in page.locator(".section-return a").all():
+                expect(link).to_be_hidden()
+            for selector, rows_selector, items in groups:
+                if items:
+                    expect(page.locator(selector).locator(rows_selector).last).to_be_visible()
+            page.emulate_media(media="screen")
+            assert title.evaluate("el => getComputedStyle(el).outlineStyle") == "solid"
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            expect(page.locator("script, img, svg, iframe, object, embed, link, [onload], [onerror]")).to_have_count(0)
+            assert all(req == url for req in requests), requests
+            assert not page_errors, page_errors
+            assert snapshot(tree) == before, "source tree was changed"
+            page.close()
+    assert activations == 28
+    print(f"PASS: {len(cases)} long-navigation states × 320/1280, {activations} native returns "
+          "(keyboard + touch/click), threshold, focus, print, raw paths, no requests or changes")
+
+
 def main():
     root = Path(__file__).resolve().parents[1]
     target = Path(os.environ.get("CARGO_TARGET_DIR", root / "target"))
@@ -252,6 +403,7 @@ def main():
                 assert not errors and not dialogs, (errors, dialogs)
                 page.close()
         print(f"PASS: actual Chromium {browser.version} file:// HTML; {len(cases)} PNG/mixed states × 320/1280, JSON parity, keyboard, escaped names, no requests or changes")
+        check_long_navigation(browser, base, binary)
         browser.close()
 
 
