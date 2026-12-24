@@ -123,6 +123,61 @@ fn safe_component(name: &OsStr) -> Option<&str> {
     .then_some(text)
 }
 
+// Ordinary Windows filename compatibility, not a claim about every
+// filesystem or all namespaces. Components already rejected by safe_component
+// are never opened on any platform. Microsoft documents reserved filename
+// characters, device names (including superscript digits), and trailing dot/
+// space behavior; its Win32 whitespace note also describes leading ASCII space
+// normalization during creation.
+// https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file
+// https://learn.microsoft.com/en-us/troubleshoot/windows-client/shell-experience/file-folder-name-whitespace-characters
+fn windows_name_issue(name: &str) -> Option<&'static str> {
+    if name
+        .chars()
+        .any(|c| matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*'))
+    {
+        return Some("A relative PNG path component contains characters reserved by Windows. Rename the file or folder.");
+    }
+    if name.starts_with(' ') || name.ends_with([' ', '.']) {
+        return Some("A relative PNG path component starts or ends with an ASCII space or ends with a period. Ordinary Windows paths may normalize these names; rename the file or folder.");
+    }
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches(' ')
+        .to_ascii_uppercase();
+    if matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) || ["COM", "LPT"].iter().any(|prefix| {
+        stem.strip_prefix(prefix).is_some_and(|suffix| {
+            matches!(
+                suffix,
+                "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+            )
+        })
+    }) {
+        return Some("A relative PNG path component is a reserved Windows device name, even with an extension. Rename the file or folder.");
+    }
+    None
+}
+
+// read_dir supplies a single native name. On Windows, an unusual spelling
+// exposed by a mounted volume must not become a drive-relative path, device,
+// alternate data stream, or trimmed alias when joined to the parent. Never
+// pass such a component to symlink_metadata or File::open.
+#[cfg(windows)]
+pub(crate) fn windows_component_supported(name: &OsStr) -> bool {
+    let Some(text) = safe_component(name) else {
+        return false;
+    };
+    let mut components = Path::new(name).components();
+    matches!(components.next(), Some(Component::Normal(part)) if part == name)
+        && components.next().is_none()
+        && windows_name_issue(text).is_none()
+}
+
 fn relative(parent: &str, name: &str) -> String {
     if parent == "." {
         name.to_owned()
@@ -136,6 +191,15 @@ fn png_name(name: &OsStr) -> bool {
         .extension()
         .and_then(OsStr::to_str)
         .is_some_and(|extension| extension.eq_ignore_ascii_case("png"))
+}
+
+// A literal .png extension still defines the inventory. A regular Unix
+// filename that would become PNG-like only after ordinary Windows trimming
+// is also actionable, but never read as a PNG or added to the inventory.
+#[cfg(not(windows))]
+fn png_like_after_windows_trim(name: &str) -> bool {
+    let trimmed = name.trim_end_matches([' ', '.']);
+    trimmed != name && png_name(OsStr::new(trimmed))
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -285,8 +349,17 @@ impl Scanner<'_> {
                 );
                 continue;
             };
-            let child = path.join(&name);
             let child_rel = relative(rel, name_text);
+            #[cfg(windows)]
+            if !windows_component_supported(&name) {
+                self.incomplete(
+                    "PATH_UNSUPPORTED",
+                    &child_rel,
+                    "Entry name is not safe to resolve as an ordinary Windows path. Skipped without looking up an alias, device or alternate data stream.",
+                );
+                continue;
+            }
+            let child = path.join(&name);
             let md = match fs::symlink_metadata(&child) {
                 Ok(md) => md,
                 Err(_) => {
@@ -313,16 +386,34 @@ impl Scanner<'_> {
                 } else {
                     self.visit_directory(&child, &child_rel, depth + 1);
                 }
-            } else if png_name(&name) {
-                if md.is_file() {
-                    self.scan_png(&child, &child_rel, md);
-                } else {
+            } else if md.is_file() {
+                let is_png = png_name(&name);
+                #[cfg(not(windows))]
+                if is_png {
+                    // Keep the inventory and header findings for actually
+                    // readable regular PNGs. Check the entire observed
+                    // relative path, including ancestors, even if IHDR is
+                    // malformed. Emit at most one Windows-name warning per
+                    // PNG path, from the first incompatible component.
+                    if let Some(message) = child_rel.split('/').find_map(windows_name_issue) {
+                        self.warn("PNG_PATH_WINDOWS_INCOMPATIBLE", &child_rel, message);
+                    }
+                } else if png_like_after_windows_trim(name_text) {
                     self.warn(
-                        "NON_REGULAR_SKIPPED",
+                        "PNG_PATH_WINDOWS_INCOMPATIBLE",
                         &child_rel,
-                        "Skipped a non-regular PNG entry without opening it.",
+                        "Filename would end in .png after trimming trailing ASCII spaces or periods on Windows. Rename it; this is not a literal PNG extension and its header was not inspected.",
                     );
                 }
+                if is_png {
+                    self.scan_png(&child, &child_rel, md);
+                }
+            } else if png_name(&name) {
+                self.warn(
+                    "NON_REGULAR_SKIPPED",
+                    &child_rel,
+                    "Skipped a non-regular PNG entry without opening it.",
+                );
             }
         }
     }
@@ -407,6 +498,103 @@ mod tests {
     }
     fn report_paths(report: &ScanReport) -> Vec<&str> {
         report.assets.iter().map(|a| a.path.as_str()).collect()
+    }
+
+    #[test]
+    fn ordinary_windows_name_rules_are_component_local_and_case_insensitive_for_devices() {
+        for name in [
+            "CON",
+            "con.png",
+            "Nul.tar.gz",
+            "PRN",
+            "AUX.png",
+            "COM1",
+            "COM9.ext",
+            "COM¹.png",
+            "COM².png",
+            "COM³.png",
+            "LPT1",
+            "LPT9.ext",
+            "LPT¹.png",
+            "LPT².png",
+            "LPT³.png",
+            "CONIN$.png",
+            "CONOUT$",
+            "COM1 .png",
+            "a:b.png",
+            "a<.png",
+            "a>.png",
+            "a\".png",
+            "a|b.png",
+            "a?.png",
+            "a*.png",
+            "space ",
+            " leading.png",
+            "folder.",
+        ] {
+            assert!(windows_name_issue(name).is_some(), "{name:?}");
+        }
+        for name in [
+            "COM0.png",
+            "COM10.png",
+            "LPT0.png",
+            "LPT10.png",
+            "COM⁴.png",
+            "auxiliary.png",
+            "NULled.png",
+            "foo.CON.png",
+            ".hidden.png",
+            "some space.png",
+            "한글.png",
+            "🎨.png",
+            "\u{3000}asset.png",
+        ] {
+            assert!(windows_name_issue(name).is_none(), "{name:?}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn alias_prone_native_components_are_refused_without_filesystem_access() {
+        // Pure lexical tests: do not try to create or open these aliases.
+        for name in [
+            r"C:drive.png",
+            r"C:\absolute.png",
+            r"\rooted.png",
+            "file.png:stream",
+            "file.png.",
+            "file.png ",
+            " leading.png",
+            "CON.png",
+            "LPT².png",
+            "folder/child.png",
+            r"folder\child.png",
+            ".",
+            "..",
+        ] {
+            assert!(!windows_component_supported(OsStr::new(name)), "{name:?}");
+        }
+        for name in [
+            "safe.png",
+            "COM10.png",
+            ".hidden.png",
+            "한글.png",
+            "a b.png",
+        ] {
+            assert!(windows_component_supported(OsStr::new(name)), "{name:?}");
+        }
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn png_like_trimmed_aliases_do_not_change_literal_extension_recognition() {
+        for name in ["file.png ", "file.PNG.", "file.pNg .  "] {
+            assert!(png_like_after_windows_trim(name), "{name:?}");
+            assert!(!png_name(OsStr::new(name)));
+        }
+        for name in ["file.png", "file.png.bak ", "photo.jpg.", "notes.txt "] {
+            assert!(!png_like_after_windows_trim(name), "{name:?}");
+        }
     }
 
     #[test]

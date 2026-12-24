@@ -309,11 +309,15 @@ fn collisions_use_the_entire_relative_path_and_actual_filesystem_case() {
 
 #[cfg(unix)]
 #[test]
-fn json_escapes_a_legal_quoted_filename_without_changing_it() {
+fn json_escapes_a_unix_quoted_filename_and_flags_windows_portability() {
     let f = Fixture::new();
     f.write("assets/artist's \"hero\".png", &png(2, 1));
-    let s = f.report(&[], 0);
+    let before = snapshot(&f.0);
+    let s = f.report(&[], 1);
     assert!(s.contains(r#""path":"artist's \"hero\".png""#), "{s}");
+    assert!(s.contains(r#""complete":true"#));
+    assert!(s.contains(r#""code":"PNG_PATH_WINDOWS_INCOMPATIBLE""#));
+    assert_eq!(snapshot(&f.0), before);
 }
 
 #[test]
@@ -457,4 +461,57 @@ fn linked_directories_are_not_traversed_or_accepted_as_the_scan_root() {
     #[cfg(windows)]
     fs::remove_dir(link).unwrap(); // detach the junction only; never walk the target
     assert!(dest.join("previously-unseen.png").is_file());
+}
+
+#[cfg(unix)]
+#[test]
+fn windows_incompatible_png_paths_warn_without_changing_observed_inventory() {
+    let f = Fixture::new();
+    // Real PNG files and names that a Unix filesystem can represent.
+    // A nested device/trailing-dot combination still produces one warning.
+    let paths = [
+        "CON.png",
+        "COM¹.PNG",
+        "NUL/hero.png",
+        "folder./hero.png",
+        "structure /COM1.png",
+        "prefix:relative.png",
+        "a?.png",
+        " leading.png",
+        "COM10.png",
+        "auxiliary.png",
+        ".hidden.png",
+        "한글/그림.png",
+    ];
+    for path in paths {
+        f.write(&format!("assets/{path}"), &png(2, 1));
+    }
+    f.write("assets/PRN.png", b"invalid PNG signature");
+    f.write(
+        "assets/trailing.PNG ",
+        b"not a literal .png extension, do not inspect",
+    );
+    f.write("assets/dot.png.", b"not a literal .png extension");
+    f.write("assets/unrelated?.txt", b"ordinary non-PNG");
+    f.write("assets/build/CON.png", &png(3, 2));
+    let before = snapshot(&f.0);
+    let report = f.report(&[], 1);
+    assert!(report.contains(r#""complete":true"#));
+    assert_eq!(
+        report
+            .matches(r#""code":"PNG_PATH_WINDOWS_INCOMPATIBLE""#)
+            .count(),
+        11
+    );
+    assert_eq!(report.matches(r#""code":"PNG_HEADER_INVALID""#).count(), 1);
+    assert_eq!(report.matches(r#""width":"#).count(), paths.len());
+    assert!(report.contains(r#""path":"structure /COM1.png""#));
+    assert!(report.contains(r#""path":"prefix:relative.png""#));
+    assert!(report.contains(r#""path":"trailing.PNG ""#));
+    assert!(report.contains(r#""path":"dot.png.""#));
+    assert!(!report.contains("unrelated?.txt") && !report.contains("build/CON.png"));
+    assert!(!report.contains(&f.0.display().to_string()));
+    let text = String::from_utf8(f.run(&["scan", "assets"], 1).stdout).unwrap();
+    assert_eq!(text.matches("[PNG_PATH_WINDOWS_INCOMPATIBLE]").count(), 11);
+    assert_eq!(snapshot(&f.0), before);
 }

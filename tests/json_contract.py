@@ -55,8 +55,6 @@ def main():
     target=Path(os.environ.get('CARGO_TARGET_DIR',root/'target'))
     binary=Path(sys.argv[1]).resolve() if len(sys.argv)>1 else (target/'release'/('toris-asset-doctor.exe' if os.name=='nt' else 'toris-asset-doctor')).resolve()
     names=['z/revision.PNG','a/reference.png','공유 스프라이트.png']
-    if os.name!='nt':
-        names.append('literal "quote".png')
     source={n:png(i+1,2) for i,n in enumerate(names)}
     with tempfile.TemporaryDirectory() as tmp:
         base=Path(tmp)
@@ -87,6 +85,18 @@ def main():
         require(bad['complete'] and len(bad['issues'])==1,bad)
         issue=bad['issues'][0]
         require((issue['severity'],issue['code'],issue['path'])==('warning','PNG_HEADER_INVALID','header-only.png'),issue)
+        if os.name!='nt':
+            # A legal Unix filename remains exact JSON evidence and keeps
+            # its PNG metadata, but now intentionally warns on Windows
+            # portability. Don't weaken escaping coverage to make it pass.
+            quoted='literal "quote".png'
+            asset.write_bytes(png(7,1))
+            (base/'one'/'assets'/quoted).write_bytes(png(2,1))
+            _,nonportable=report(binary,base/'one',args,1)
+            require(nonportable['complete'] and len(nonportable['issues'])==1,nonportable)
+            issue=nonportable['issues'][0]
+            require((issue['severity'],issue['code'],issue['path'])==('warning','PNG_PATH_WINDOWS_INCOMPATIBLE',quoted),issue)
+            require(any(a['path']==quoted and a['width']==2 and a['height']==1 for a in nonportable['assets']),nonportable)
         _,cap=report(binary,base/'one',args+['--max-entries','1'],2)
         require(not cap['complete'] and cap['entries_seen']==1 and any(i['severity']=='error' for i in cap['issues']),cap)
         _,missing=report(binary,base/'one',['scan','unavailable','--json'],2)
