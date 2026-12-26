@@ -37,6 +37,34 @@ text and offline HTML include the same findings. Keep the command's
 chosen flags with exported reports if you need to reproduce or audit a
 scan: the report does not contain a separate budget configuration field.
 
+## Optional complete-inventory file-byte budget
+
+For a project asset folder, review the sum of on-disk bytes of successfully
+inventoried images. For example, check a 50 MiB (52428800 bytes) budget
+across selected PNG and JPEG metadata:
+
+```sh
+toris-asset-doctor scan "My Game/Assets" --jpeg --max-total-file-bytes 52428800 --require-assets --json
+```
+
+`--max-total-file-bytes N` accepts a positive decimal integer from
+1 through 18446744073709551615. Equality passes. If the completed scan's
+sum exceeds N, the report adds one `ASSET_TOTAL_FILE_BYTES_LARGE`
+warning at the scan root (empty path in JSON). This option is off by
+default and independent of the other per-image budgets. No new JSON
+fields are needed.
+
+The sum counts each successfully inventoried file path, including
+duplicate content and separate hard-link paths if inventoried. It is
+not a unique-content disk-usage measure. Invalid headers, excluded
+formats, skipped directories and all other files do not contribute.
+It describes only the selected root and file formats, not the entire
+app package, archive, download, decoded image memory or installed size.
+Existing findings still apply. An incomplete scan remains exit 2 and
+does not receive an aggregate finding, even if its observed subset
+already exceeds the budget. Use `--require-assets` separately if a
+completed empty inventory should also be a finding.
+
 ## Optional dimension alignment
 
 For a folder of regular-grid sprite sheets, or artwork that follows a
