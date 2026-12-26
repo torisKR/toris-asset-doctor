@@ -45,3 +45,4 @@ fi
 # not a permanent constraint on future intentional changes to the report.
 "$python" -B tests/html_report.py --chromium-executable "$browser"
 "$python" -B tests/html_path_note.py --chromium-executable "$browser"
+"$python" -B tests/html_appearance.py --chromium-executable "$browser"

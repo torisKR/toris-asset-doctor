@@ -46,6 +46,12 @@ The summary, severity groups and metadata inventory use ordinary links and
 expand/collapse controls that also work by keyboard. The entire scan result
 is already in the file; the controls do not start another scan.
 
+The report follows your browser or operating system's light or dark appearance
+preference automatically when viewed on screen. There is no theme setting,
+additional command flag, script, or dependency. Print uses the original light
+palette, regardless of the screen appearance, so the report stays suitable for
+paper. Appearance does not change the scan result, findings or exit status.
+
 Each expanded findings group or metadata inventory with at least 20 rows
 has a **Back to report summary** link after its last row. It returns to the
 report title and focus; press Tab to reach the section links again. Short

@@ -72,6 +72,13 @@ th{color:var(--muted);font-size:.84rem}.metadata-value,th:last-child{text-align:
 @media print{.section-return{display:none}#report-title:focus{outline:none}}
 @media(max-width:640px){.rank-grid{grid-template-columns:minmax(0,1fr);gap:8px;padding:8px}}
 @media(max-width:470px){.metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.hero,.panel,.notes{border-radius:8px}.jump a{flex:1 1 104px;justify-content:center}.inventory-content{padding:0 4px}th,td{padding:7px 4px;font-size:.82rem}col.metadata{width:46%}}
+@media screen and (prefers-color-scheme:dark){
+:root{color-scheme:dark;--bg:#101b22;--surface:#182a34;--ink:#e8f2f4;--muted:#adc2ce;--line:#697f8d;--teal:#6cd7ca;--warn:#ffd08a;--bad:#ffabb5}
+.status.pass{background:#183d33;color:#8ce0b5}.status.empty,.badge{background:#24404a}
+.status.warning,.badge.warning{background:#462f16}.status.error,.badge.error{background:#4a232a}
+.jump a:hover,.section-return a:hover,summary:hover{background:#203b40}
+a:focus-visible,summary:focus-visible,#report-title:focus{outline-color:#8fbeff}
+}
 </style></head><body><main>
 <header class="hero" aria-labelledby="report-title">
 "#;
