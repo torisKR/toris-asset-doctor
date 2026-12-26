@@ -52,6 +52,17 @@ report title and focus; press Tab to reach the section links again. Short
 sections do not add return links. This is navigation only: no findings or
 records are hidden, reordered or limited. Return links are omitted in print.
 
+When more than five metadata records were read, expand **Largest metadata
+records** in the inventory for two lists: the five largest files by metadata
+bytes and the five largest encoded pixel areas (width × height). Both lists
+rank descending by their exact numeric values, with relative path order
+breaking ties. PNG and opt-in JPEG records share the rankings; incomplete
+reports rank the observed subset only. Malformed headers without a metadata
+record do not appear in the lists. The original full inventory below stays
+ordered by relative path. These rankings are a triage aid, not additional
+warnings or an estimate of memory after decoding. The lists are optional and
+initially collapsed, and can be opened with Enter or Space.
+
 A **Path note** identifies leading or trailing ASCII spaces (U+0020) in
 individual path components, or zero-width spaces (U+200B). Component numbers
 are 1-based, counting from the scan root; U+200B positions count raw Unicode

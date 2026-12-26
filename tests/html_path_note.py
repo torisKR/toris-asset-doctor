@@ -57,6 +57,13 @@ def fixtures(base):
     ordinary_mixed = base / "ordinary-mixed"
     put(ordinary_mixed, "photo.JPG", jpeg)
     put(ordinary_mixed, "two words.png", png(1, 1))
+    # Ensure the same literal path/adjacent note is preserved when a record
+    # appears in both rankings and the full inventory.
+    ranked = base / "ranked"
+    put(ranked, "he\u200bro.png", png(1, 1))
+    for i in range(6):
+        put(ranked, f"tile-{i:02}.png", png(1, 1))
+
     expected = {
         "he\u200bro.png": "component 1: 1 zero-width space (U+200B) at 1-based scalar position 3",
         "hero\u200b.png": "component 1: 1 zero-width space (U+200B) at 1-based scalar position 5",
@@ -81,6 +88,7 @@ def fixtures(base):
         ("mixed", [], 0),
         ("mixed", ["--jpeg"], 1),
         ("ordinary-mixed", ["--jpeg"], 0),
+        ("ranked", [], 0),
     ]
     return cases, expected
 
@@ -134,6 +142,22 @@ def check_page(page, report, expected, url, code):
             assert row.locator(".byte-size").text_content() == f'{item["bytes"]} bytes'
         else:
             expect(format_badge).to_have_count(0)
+    rank_details = page.locator("#inventory .rank-details")
+    if rank_details.count():
+        # New ranking rows duplicate only presentation, not inventory entries.
+        # Keep the exact raw-selection and adjacent-note checks for them too.
+        rank_summary = rank_details.locator("summary")
+        rank_summary.click()
+        for title, key in (
+            ("largest-files-title", lambda a: a["bytes"]),
+            ("largest-areas-title", lambda a: a["width"] * a["height"]),
+        ):
+            ranked = sorted(report["assets"], key=lambda a: (-key(a), a["path"]))[:5]
+            rows = rank_details.locator(f'section[aria-labelledby="{title}"] ol > li')
+            expect(rows).to_have_count(len(ranked))
+            for row, item in zip(rows.all(), ranked):
+                notes += check_path(row, item["path"], expected)
+        rank_summary.click()
     expect(page.locator(".path-note")).to_have_count(notes)
     expect(page.locator(".path-note [tabindex], .path-note[tabindex], script")).to_have_count(0)
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
@@ -142,8 +166,10 @@ def check_page(page, report, expected, url, code):
     targets = [page.get_by_role("link", name=label, exact=False)
                for label in ("Errors", "Warnings", inventory)]
     targets += [page.locator("#error-findings summary"), page.locator("#warning-findings summary")]
+    if rank_details.count():
+        targets += [rank_details.locator("summary")]
     if report["assets"]:
-        targets += [page.locator("#inventory details summary")]
+        targets += [page.locator("#inventory .inventory-details summary")]
     page.locator("body").click(position={"x": 1, "y": 1})
     for target in targets:
         page.keyboard.press("Tab")

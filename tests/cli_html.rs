@@ -368,3 +368,123 @@ fn long_section_return_links_are_independent_and_html_only() {
         }
     }
 }
+
+#[test]
+fn rankings_are_bounded_metric_specific_and_preserve_observed_inventory() {
+    let f = Fixture::new();
+    let root = f.0.join("assets");
+    fs::create_dir(&root).unwrap();
+    let files = [
+        ("a-low.png", 1, 1, 81),
+        ("b-tie.png", 2, 3, 100),
+        ("c-tie.png", 3, 2, 100),
+        ("d-large-area.png", 2147483647, 2147483647, 33),
+        ("e-larger-byte.png", 4, 4, 1000),
+        ("f-second-area.png", 1000, 1000, 50),
+        ("g-small.png", 3, 3, 33),
+    ];
+    let put_file = |(name, w, h, bytes)| {
+        let mut payload = header(w, h);
+        payload.resize(bytes, 0);
+        fs::write(root.join(name), &payload).unwrap();
+    };
+    for &file in &files[..5] {
+        put_file(file);
+    }
+    let small = f.html(&["scan", "assets", "--html"], 1);
+    assert!(!small.contains(r#"class="rank-details""#));
+    for &file in &files[5..] {
+        put_file(file);
+    }
+    let result = f.html(&["scan", "assets", "--html"], 1);
+    let list = |id: &str| {
+        result
+            .split_once(id)
+            .unwrap()
+            .1
+            .split_once("</ol>")
+            .unwrap()
+            .0
+    };
+    let check = |list: &str, expected: &[&str]| {
+        assert_eq!(list.matches("<li>").count(), expected.len());
+        let paths: Vec<_> = list
+            .split(r#"<code class="path" dir="ltr">"#)
+            .skip(1)
+            .map(|rest| rest.split_once("</code>").unwrap().0)
+            .collect();
+        assert_eq!(paths, expected);
+    };
+    let bytes = list(r#"id="largest-files-title""#);
+    let pixels = list(r#"id="largest-areas-title""#);
+    check(
+        bytes,
+        &[
+            "e-larger-byte.png",
+            "b-tie.png",
+            "c-tie.png",
+            "a-low.png",
+            "f-second-area.png",
+        ],
+    );
+    check(
+        pixels,
+        &[
+            "d-large-area.png",
+            "f-second-area.png",
+            "e-larger-byte.png",
+            "g-small.png",
+            "b-tie.png",
+        ],
+    );
+    assert!(pixels.contains("4611686014132420609 pixels (2147483647 × 2147483647 px)"));
+    assert!(bytes.contains("1000 bytes"));
+    assert!(result.contains("PNG inventory (7)"));
+    // Full inventory stays path sorted, regardless of rank order.
+    let table = result.split_once("<tbody>").unwrap().1;
+    let paths: Vec<_> = table
+        .split(r#"<code class="path" dir="ltr">"#)
+        .skip(1)
+        .map(|rest| rest.split_once("</code>").unwrap().0)
+        .collect();
+    assert_eq!(paths, files.map(|file| file.0));
+    assert_eq!(result, f.html(&["--html", "assets"], 1));
+    fs::write(
+        root.join("photo.jpg"),
+        include_bytes!("fixtures/jpeg/orientation-6.jpg"),
+    )
+    .unwrap();
+    let mixed = f.html(&["scan", "assets", "--jpeg", "--html"], 1);
+    let mixed_bytes = mixed
+        .split_once(r#"id="largest-files-title""#)
+        .unwrap()
+        .1
+        .split_once("</ol>")
+        .unwrap()
+        .0;
+    assert!(mixed_bytes.contains(r#"16507 bytes</p><span class="badge format">JPEG</span><code class="path" dir="ltr">photo.jpg</code>"#));
+    assert!(mixed.contains("PNG/JPEG inventory (8)"));
+    assert!(mixed.contains("960000 pixels (1200 × 800 px)"));
+    let child = root.join("z-child");
+    fs::create_dir(&child).unwrap();
+    fs::write(child.join("otherwise.png"), header(3, 4)).unwrap();
+    let incomplete = f.html(
+        &["scan", "assets", "--jpeg", "--html", "--max-entries", "9"],
+        2,
+    );
+    let rank_details = incomplete
+        .split_once(r#"class="rank-details""#)
+        .unwrap()
+        .1
+        .split_once("</details>")
+        .unwrap()
+        .0;
+    assert!(rank_details.contains("Observed subset only"));
+    assert!(!rank_details.contains("otherwise.png"));
+    for args in [&["scan", "assets"][..], &["scan", "assets", "--json"][..]] {
+        let output = f.run(args, 1);
+        assert!(!String::from_utf8(output.stdout)
+            .unwrap()
+            .contains("Largest metadata records"));
+    }
+}

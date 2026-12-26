@@ -1,7 +1,7 @@
 //! Self-contained, offline HTML view of the same sorted report as --json.
 //! Dynamic content is text only; no asset bytes, scripts, external resources,
 //! generated links to files, absolute root, timestamps or filesystem writes.
-use crate::model::{Issue, ScanReport, Severity};
+use crate::model::{Asset, Issue, ScanReport, Severity};
 use std::io::{self, Write};
 
 const HEADER: &str = r#"<!doctype html>
@@ -39,7 +39,7 @@ h2{font-size:1.25rem;line-height:1.35}
 a:focus-visible,summary:focus-visible,#report-title:focus{outline:3px solid #1f5bbb;outline-offset:3px}
 section[id],details[id],#report-title{scroll-margin-top:12px}
 .panel>.hint{margin-top:5px}
-.group,.inventory-details{border:1px solid var(--line);border-radius:8px;margin-top:12px}
+.group,.inventory-details,.rank-details{border:1px solid var(--line);border-radius:8px;margin-top:12px}
 summary{cursor:pointer;font-weight:730;padding:10px 12px;min-height:44px;overflow-wrap:anywhere}
 summary:hover{background:#edf5f5}
 details[open]>summary{border-bottom:1px solid var(--line)}
@@ -52,6 +52,16 @@ code,.number{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-var
 .path,.message{white-space:pre-wrap;overflow-wrap:anywhere;unicode-bidi:isolate}
 .message{margin-top:4px}
 .empty-note{padding:12px 14px;color:var(--muted);overflow-wrap:anywhere}
+.rank-hint{padding:10px 12px 0}
+.rank-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;padding:12px}
+.rank-grid section{min-width:0;border:1px solid var(--line);border-radius:8px;padding:12px}
+.rank-grid h3{margin:0;font-size:1rem;line-height:1.4}
+.rank-list{margin:8px 0 0;padding-inline-start:1.5rem}
+.rank-list li{padding:8px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+.rank-list li:last-child{border-bottom:0}
+.rank-list li::marker{color:var(--teal);font-weight:700}
+.rank-value{font-weight:720}
+.rank-list .path{display:block;margin-top:4px}
 .inventory-content{padding:0 8px}
 table{table-layout:fixed;border-collapse:collapse;width:100%}
 col.metadata{width:39%}
@@ -60,6 +70,7 @@ th{color:var(--muted);font-size:.84rem}.metadata-value,th:last-child{text-align:
 .metadata-value span{display:block}.byte-size{color:var(--muted)}tbody tr:last-child td{border-bottom:0}
 .notes{font-size:.88rem}
 @media print{.section-return{display:none}#report-title:focus{outline:none}}
+@media(max-width:640px){.rank-grid{grid-template-columns:minmax(0,1fr);gap:8px;padding:8px}}
 @media(max-width:470px){.metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.hero,.panel,.notes{border-radius:8px}.jump a{flex:1 1 104px;justify-content:center}.inventory-content{padding:0 4px}th,td{padding:7px 4px;font-size:.82rem}col.metadata{width:46%}}
 </style></head><body><main>
 <header class="hero" aria-labelledby="report-title">
@@ -269,6 +280,100 @@ fn group(
     writeln!(out, "</details>")
 }
 
+const LARGEST_COUNT: usize = 5;
+
+#[derive(Clone, Copy)]
+enum RankMetric {
+    Bytes,
+    Pixels,
+}
+
+impl RankMetric {
+    fn value(self, asset: &Asset) -> u64 {
+        match self {
+            Self::Bytes => asset.bytes,
+            // Even the maximum product of two u32 dimensions fits in u64.
+            Self::Pixels => u64::from(asset.width) * u64::from(asset.height),
+        }
+    }
+}
+
+// Keep just five references, irrespective of scan size. The source inventory
+// is not reordered. A descending numeric rank followed by ascending raw
+// relative path yields deterministic ties, independently of discovery order.
+fn largest_assets(assets: &[Asset], metric: RankMetric) -> Vec<&Asset> {
+    let mut leaders: Vec<&Asset> = Vec::with_capacity(LARGEST_COUNT);
+    for asset in assets {
+        let value = metric.value(asset);
+        let position = leaders
+            .iter()
+            .position(|leader| {
+                value > metric.value(leader)
+                    || (value == metric.value(leader) && asset.path < leader.path)
+            })
+            .unwrap_or(leaders.len());
+        if position < LARGEST_COUNT {
+            if leaders.len() == LARGEST_COUNT {
+                leaders.pop();
+            }
+            leaders.insert(position, asset);
+        }
+    }
+    leaders
+}
+
+fn rankings(out: &mut impl Write, report: &ScanReport) -> io::Result<()> {
+    if report.assets.len() <= LARGEST_COUNT {
+        return Ok(());
+    }
+    writeln!(
+        out,
+        r#"<details class="rank-details"><summary>Largest metadata records (top {LARGEST_COUNT} per metric)</summary><p class="hint rank-hint">Find larger assets before reviewing the full path-ordered inventory. Only observed metadata records are ranked. Ties use relative path order. File bytes and encoded pixel areas are not decoded memory."#
+    )?;
+    if !report.complete {
+        write!(out, " Observed subset only — the scan was incomplete.")?;
+    }
+    writeln!(out, r#"</p><div class="rank-grid">"#)?;
+    for (id, title, metric) in [
+        ("largest-files-title", "By file bytes", RankMetric::Bytes),
+        (
+            "largest-areas-title",
+            "By encoded pixel area",
+            RankMetric::Pixels,
+        ),
+    ] {
+        writeln!(
+            out,
+            r#"<section aria-labelledby="{id}"><h3 id="{id}">{title}</h3><ol class="rank-list">"#
+        )?;
+        for asset in largest_assets(&report.assets, metric) {
+            write!(out, r#"<li><p class="number rank-value">"#)?;
+            match metric {
+                RankMetric::Bytes => write!(out, "{} bytes", asset.bytes)?,
+                RankMetric::Pixels => write!(
+                    out,
+                    "{} pixels ({} × {} px)",
+                    metric.value(asset),
+                    asset.width,
+                    asset.height
+                )?,
+            }
+            write!(out, "</p>")?;
+            if report.include_jpeg {
+                write!(
+                    out,
+                    r#"<span class="badge format">{}</span>"#,
+                    asset.format.label()
+                )?;
+            }
+            path(out, &asset.path)?;
+            writeln!(out, "</li>")?;
+        }
+        writeln!(out, "</ol></section>")?;
+    }
+    writeln!(out, "</div></details>")
+}
+
 pub(crate) fn write_html(out: &mut impl Write, report: &ScanReport) -> io::Result<()> {
     let warnings = report
         .issues
@@ -369,6 +474,7 @@ pub(crate) fn write_html(out: &mut impl Write, report: &ScanReport) -> io::Resul
         write!(out, " Observed subset only — the scan was incomplete.")?;
     }
     writeln!(out, "</p>")?;
+    rankings(out, report)?;
     if report.assets.is_empty() {
         writeln!(
             out,
@@ -472,6 +578,44 @@ mod tests {
             path_note(&mut bytes, input).unwrap();
             assert!(bytes.is_empty(), "{input:?}");
         }
+    }
+
+    #[test]
+    fn bounded_rankings_agree_with_full_sort_even_at_maximum_dimensions() {
+        use crate::model::{ImageFormat, MAX_ENTRIES};
+        let mut assets: Vec<_> = (0..MAX_ENTRIES)
+            .rev()
+            .map(|i| Asset {
+                format: if i % 2 == 0 {
+                    ImageFormat::Png
+                } else {
+                    ImageFormat::Jpeg
+                },
+                path: format!("asset-{i:05}"),
+                width: (i % 19 + 1) as u32,
+                height: (i % 23 + 1) as u32,
+                bytes: (i % 31 + 1) as u64,
+            })
+            .collect();
+        assets[500].width = u32::MAX;
+        assets[500].height = u32::MAX;
+        assets[1000].bytes = u64::MAX;
+        assert_eq!(
+            RankMetric::Pixels.value(&assets[500]),
+            18_446_744_065_119_617_025
+        );
+        let original = assets.clone();
+        for metric in [RankMetric::Bytes, RankMetric::Pixels] {
+            let mut expected: Vec<_> = assets.iter().collect();
+            expected.sort_by(|a, b| {
+                metric
+                    .value(b)
+                    .cmp(&metric.value(a))
+                    .then_with(|| a.path.cmp(&b.path))
+            });
+            assert_eq!(largest_assets(&assets, metric), expected[..LARGEST_COUNT]);
+        }
+        assert_eq!(assets, original);
     }
 
     #[test]
