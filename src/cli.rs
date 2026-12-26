@@ -22,6 +22,7 @@ Examples:
   toris-asset-doctor scan ./assets --jpeg --json
   toris-asset-doctor scan ./assets --max-edge-pixels 2048 --max-file-bytes 2097152
   toris-asset-doctor scan ./sprites --dimension-multiple 16x8
+  toris-asset-doctor scan ./assets --jpeg --max-total-file-bytes 52428800
 
 Options:
   --json             Print one versioned JSON report instead of text.
@@ -33,6 +34,7 @@ Options:
   --max-edge-pixels N  Review sides over N pixels (default 4096).
   --max-file-bytes N   Review files over N bytes (default 8388608).
   --max-image-pixels N Review images over N encoded pixels (off by default).
+  --max-total-file-bytes N Review completed inventory totals over N on-disk bytes (opt-in).
   --dimension-multiple WxH Review encoded dimensions not divisible by W and H (opt-in).
   -h, --help         Show this help.
   -V, --version      Show the version.
@@ -156,6 +158,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
     let mut edge_budget = None;
     let mut file_budget = None;
     let mut pixel_budget = None;
+    let mut total_file_budget = None;
     let mut dimension_multiple = None;
     let mut seen_entries = false;
     let mut seen_depth = false;
@@ -218,6 +221,14 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
                     pixel_budget = Some(budget_value(args.next(), "--max-image-pixels", u64::MAX)?);
                     continue;
                 }
+                Some("--max-total-file-bytes") if total_file_budget.is_none() => {
+                    total_file_budget = Some(budget_value(
+                        args.next(),
+                        "--max-total-file-bytes",
+                        u64::MAX,
+                    )?);
+                    continue;
+                }
                 Some("--dimension-multiple") if dimension_multiple.is_none() => {
                     dimension_multiple = Some(dimension_multiple_value(args.next())?);
                     continue;
@@ -232,6 +243,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
                     | "--max-edge-pixels"
                     | "--max-file-bytes"
                     | "--max-image-pixels"
+                    | "--max-total-file-bytes"
                     | "--dimension-multiple",
                 ) => {
                     return Err(usage_error("Duplicate option."));
@@ -264,6 +276,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
             max_edge_pixels: edge_budget.unwrap_or(defaults.max_edge_pixels),
             max_file_bytes: file_budget.unwrap_or(defaults.max_file_bytes),
             max_image_pixels: pixel_budget,
+            max_total_file_bytes: total_file_budget,
             dimension_multiple,
         },
         flags,
@@ -453,6 +466,9 @@ fn scan_and_report(
     report
         .issues
         .extend(crate::policy::evaluate(&report.assets, budgets));
+    if let Some(issue) = crate::policy::evaluate_total_file_bytes(&report, budgets) {
+        report.issues.push(issue);
+    }
     // Only a completed scan can establish that its selected inventory is
     // empty. An incomplete scan already fails with exit 2 and must not imply
     // that no image metadata exists outside the observed subset.

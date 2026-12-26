@@ -77,6 +77,7 @@ The optional `--jpeg` flag adds JPEG frame-header metadata and encoded dimension
 ```sh
 toris-asset-doctor scan "My Game/Assets" --json
 toris-asset-doctor scan "My Game/Assets" --require-assets --json
+toris-asset-doctor scan "My Game/Assets" --jpeg --max-total-file-bytes 52428800 --json
 toris-asset-doctor scan "My Game/Assets" --max-entries 5000 --max-depth 16
 toris-asset-doctor scan "My Game/Sprite Sheets" --dimension-multiple 16x8
 toris-asset-doctor --help

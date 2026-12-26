@@ -1,7 +1,7 @@
 //! Advisory review budgets and portable-name checks for scanned image assets.
 //! These budgets are not device limits and do not predict importer support.
 
-use crate::model::{Asset, ImageFormat, Issue};
+use crate::model::{Asset, ImageFormat, Issue, ScanReport};
 use std::num::NonZeroU32;
 
 const EDGE_BUDGET_PX: u32 = 4096;
@@ -22,6 +22,7 @@ pub struct Budgets {
     pub max_edge_pixels: u32,
     pub max_file_bytes: u64,
     pub max_image_pixels: Option<u64>,
+    pub max_total_file_bytes: Option<u64>,
     pub dimension_multiple: Option<DimensionMultiple>,
 }
 
@@ -31,9 +32,38 @@ impl Default for Budgets {
             max_edge_pixels: EDGE_BUDGET_PX,
             max_file_bytes: FILE_BUDGET_BYTES,
             max_image_pixels: None,
+            max_total_file_bytes: None,
             dimension_multiple: None,
         }
     }
+}
+
+/// A whole-inventory finding requires a completed scan. File sizes come
+/// from successfully read selected asset metadata, counted once per path.
+/// Even a full capped inventory (20,000 entries with u64 byte sizes) fits
+/// comfortably in u128; checked addition keeps this invariant explicit.
+pub fn evaluate_total_file_bytes(report: &ScanReport, budgets: &Budgets) -> Option<Issue> {
+    let maximum = budgets.max_total_file_bytes?;
+    if !report.complete {
+        return None;
+    }
+    let total = report.assets.iter().fold(0_u128, |sum, asset| {
+        sum.checked_add(u128::from(asset.bytes))
+            .expect("bounded metadata inventory fits in u128")
+    });
+    if total <= u128::from(maximum) {
+        return None;
+    }
+    let scope = if report.include_jpeg {
+        "PNG/JPEG"
+    } else {
+        "PNG"
+    };
+    Some(Issue::warning(
+        "ASSET_TOTAL_FILE_BYTES_LARGE",
+        "",
+        format!("Inventoried {scope} file sizes total {total} bytes on disk, above the project budget of {maximum} bytes. Review the selected assets; this is not installed size."),
+    ))
 }
 
 /// Return warnings in path, code, then message order, independent of traversal order.
@@ -167,6 +197,35 @@ mod tests {
             height,
             bytes,
         }
+    }
+
+    #[test]
+    fn total_inventory_budget_uses_exact_widened_bytes_and_only_completed_reports() {
+        let budgets = Budgets {
+            max_total_file_bytes: Some(u64::MAX),
+            ..Budgets::default()
+        };
+        let mut report = ScanReport {
+            assets: vec![asset("a.png", 1, 1, u64::MAX)],
+            ..ScanReport::default()
+        };
+        assert!(evaluate_total_file_bytes(&report, &budgets).is_none());
+        report.assets.push(asset("b.png", 1, 1, 1));
+        let over = evaluate_total_file_bytes(&report, &budgets).unwrap();
+        assert_eq!(
+            (over.severity, over.code, over.path.as_str()),
+            (Severity::Warning, "ASSET_TOTAL_FILE_BYTES_LARGE", "")
+        );
+        assert!(over.message.contains("18446744073709551616 bytes on disk"));
+        report.assets[1].bytes = u64::MAX;
+        assert!(evaluate_total_file_bytes(&report, &budgets)
+            .unwrap()
+            .message
+            .contains("36893488147419103230 bytes on disk"));
+        report.complete = false;
+        assert!(evaluate_total_file_bytes(&report, &budgets).is_none());
+        report.complete = true;
+        assert!(evaluate_total_file_bytes(&report, &Budgets::default()).is_none());
     }
 
     #[test]
