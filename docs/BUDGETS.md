@@ -37,6 +37,33 @@ text and offline HTML include the same findings. Keep the command's
 chosen flags with exported reports if you need to reproduce or audit a
 scan: the report does not contain a separate budget configuration field.
 
+## Optional dimension alignment
+
+For a folder of regular-grid sprite sheets, or artwork that follows a
+project-specific dimension alignment rule, select the intended cell or block
+size. For example, check whether each inventoried image's encoded width is a
+multiple of 16 pixels and its encoded height is a multiple of 8 pixels:
+
+```sh
+toris-asset-doctor scan "My Game/Sprite Sheets" --dimension-multiple 16x8 --require-assets --html > sprite-grid-report.html
+```
+
+Use two positive decimal integers (1–4294967295 each) separated by lowercase
+`x`; no sign, suffix, fraction, spaces or extra separator. A square or
+rectangular size is allowed. An image exactly equal to the cell size or
+containing an exact integer number of cells along both axes passes this
+check. An image with a remainder on either axis receives one
+`PNG_DIMENSION_MISALIGNED` or `JPEG_DIMENSION_MISALIGNED` warning,
+including both remainders. This rule is independent of the size thresholds
+above and is off by default. In the example, `--require-assets` also reports
+a completed empty inventory; omit that flag if an empty folder is expected.
+
+Select only the folder of assets expected to follow this rule. Many valid
+textures are non-power-of-two or not block-aligned; there is no universal
+alignment requirement. This is a simple encoded-dimension divisibility
+check for a grid without margins/gutters, not proof of correct sprite
+positions, texture compression, engine import, animation or GPU support.
+
 These are **review thresholds**, not engine limits, platform certification,
 decoded-pixel or GPU-memory estimates. JPEG dimensions are encoded, not
 EXIF-oriented. File bytes are metadata from disk, not installed size;
@@ -46,5 +73,5 @@ texture format, mipmaps, or actual runtime memory usage.
 Exit codes are unchanged: 0 = completed without findings (possibly an empty
 inventory), 1 = completed with findings, 2 = invalid or incomplete scan.
 A higher threshold never turns an incomplete scan into success. Invalid
-or repeated budget options fail with exit 2 before scanning, even with
+or repeated budget/alignment options fail with exit 2 before scanning, even with
 `--json`. See the [build input guide](BUILD_INPUTS.md) for a CI workflow.

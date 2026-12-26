@@ -68,7 +68,7 @@ or `icon.png.` are warned but not added to the inventory or read as PNGs because
 their literal extension is not `.png`. Unrelated regular non-PNG files are
 not subject to the PNG-name warning.
 
-Every recognized PNG in the inventory has a relative path, width, height and file size. The tool inspects PNG headers, not complete images: it does not decompress pixels, verify PNG CRCs, detect duplicate image content, calculate GPU memory, validate sprite grids or certify app-store submission requirements.
+Every recognized PNG in the inventory has a relative path, width, height and file size. The tool inspects PNG headers, not complete images: it does not decompress pixels, verify PNG CRCs, detect duplicate image content, calculate GPU memory, validate complete sprite layouts or certify app-store submission requirements. The optional [dimension-multiple check](docs/BUDGETS.md#optional-dimension-alignment) only checks whether encoded image dimensions divide evenly by a chosen rectangular cell or block size.
 
 The optional `--jpeg` flag adds JPEG frame-header metadata and encoded dimensions (not EXIF-oriented display dimensions) to the PNG scan. Default PNG output is unchanged; JSON uses schema version 3 in this mode. See the [JPEG inspection guide](docs/JPEG.md). WebP, SVG and other formats are not checked.
 
@@ -78,6 +78,7 @@ The optional `--jpeg` flag adds JPEG frame-header metadata and encoded dimension
 toris-asset-doctor scan "My Game/Assets" --json
 toris-asset-doctor scan "My Game/Assets" --require-assets --json
 toris-asset-doctor scan "My Game/Assets" --max-entries 5000 --max-depth 16
+toris-asset-doctor scan "My Game/Sprite Sheets" --dimension-multiple 16x8
 toris-asset-doctor --help
 ```
 
