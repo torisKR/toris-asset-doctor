@@ -98,7 +98,32 @@ def fixtures(base):
     jpeg_capped = base / "jpeg-capped"
     put(jpeg_capped, "a-known.png", png(1, 1))
     put(jpeg_capped, "capped.jpg", b"\xff\xd8" + b"\xff" * 4097 + jpeg_frame(1, 1))
+    # Rankings use opposite byte/area orders and ties at the inclusion boundary.
+    # These are metadata controls; the large headers are not decoded pictures.
+    boundary = base / "rank-boundary"
+    for i in range(5):
+        put(boundary, f"small-{i}.png", png(1, 1))
+    ranking = base / "rankings"
+    entries = (
+        ("a-low.png", 1, 1, 81),
+        ("b-tie.png", 2, 3, 100),
+        ("c-tie.png", 3, 2, 100),
+        ("d-large-area.png", 2147483647, 2147483647, 33),
+        ("e-" + "long-texture-" * 12 + "한글\u200b.png", 4, 4, 1000),
+        ("f-second-area.png", 1000, 1000, 50),
+        ("g-small.png", 3, 3, 33),
+    )
+    for name, w, h, size in reversed(entries):
+        payload = png(w, h, header_only=True)
+        put(ranking, name, payload + bytes(size - len(payload)))
+    put(ranking, "h-photo.JPG", (JPEG_FIXTURES / "orientation-6.jpg").read_bytes())
+    put(ranking, "i-invalid.png", b"bad")
+    put(ranking, "z-child/otherwise.png", png(4, 5))
     return [
+        ("rank-boundary", [], 0, "PASS · no findings (exit 0)"),
+        ("rankings", [], 1, "FINDINGS · review required (exit 1)"),
+        ("rankings", ["--jpeg"], 1, "FINDINGS · review required (exit 1)"),
+        ("rankings", ["--jpeg", "--max-entries", "10"], 2, "INCOMPLETE · scan could not finish (exit 2)"),
         ("empty", [], 0, "COMPLETE · no PNG metadata records (exit 0)"),
         ("clean", [], 0, "PASS · no findings (exit 0)"),
         ("problems", [], 1, "FINDINGS · review required (exit 1)"),
@@ -115,6 +140,39 @@ def fixtures(base):
 
 def display_path(path):
     return path.replace("\ufeff", r"\u{feff}")
+
+
+def assert_rankings(page, report):
+    details = page.locator("#inventory .rank-details")
+    assets = report["assets"]
+    expect(details).to_have_count(int(len(assets) > 5))
+    if len(assets) <= 5:
+        return
+    expect(details.locator("summary")).to_have_text("Largest metadata records (top 5 per metric)")
+    hint = details.locator(".rank-hint").text_content()
+    assert "Ties use relative path order" in hint
+    assert "not decoded memory" in hint
+    assert ("Observed subset only" in hint) == (not report["complete"])
+    for title, sort_key, label in (
+        ("largest-files-title", lambda a: a["bytes"], lambda a: f'{a["bytes"]} bytes'),
+        ("largest-areas-title", lambda a: a["width"] * a["height"],
+         lambda a: f'{a["width"] * a["height"]} pixels ({a["width"]} × {a["height"]} px)'),
+    ):
+        # Independent full sort over the actual CLI JSON, rather than replaying
+        # the renderer's bounded top-five insertion algorithm.
+        expected = sorted(assets, key=lambda a: (-sort_key(a), a["path"]))[:5]
+        rows = details.locator(f'section[aria-labelledby="{title}"] ol > li')
+        expect(rows).to_have_count(5)
+        for row, asset in zip(rows.all(), expected):
+            assert row.locator(".path").text_content() == display_path(asset["path"])
+            assert row.locator(".rank-value").text_content() == label(asset)
+            if report["schema_version"] == 3:
+                assert row.locator(".badge.format").text_content() == asset["format"].upper()
+            else:
+                expect(row.locator(".badge.format")).to_have_count(0)
+            if "\u200b" in asset["path"]:
+                expect(row.locator(".path-note")).to_have_count(1)
+    assert details.locator("a, button, input, [tabindex]").count() == 0
 
 
 def assert_dom(page, report, status):
@@ -143,6 +201,7 @@ def assert_dom(page, report, status):
             assert row.locator(".issue-code").text_content() == item["code"]
             assert row.locator(".path").text_content() == display_path(item["path"] or "(scan root)")
             assert row.locator(".message").text_content() == item["message"]
+    assert_rankings(page, report)
     rows = page.locator("#inventory table tbody tr")
     expect(rows).to_have_count(len(report["assets"]))
     if report["assets"]:
@@ -194,13 +253,38 @@ def keyboard_check(page, page_url, has_assets, mixed):
     page.keyboard.press("Enter")
     expect(page).to_have_url(page_url + "#inventory")
     if has_assets:
-        inventory_summary = page.locator("#inventory summary")
+        inventory_detail = page.locator("#inventory .inventory-details")
+        inventory_summary = inventory_detail.locator("summary")
+        rank_detail = page.locator("#inventory .rank-details")
+        if rank_detail.count():
+            rank_summary = rank_detail.locator("summary")
+            assert not rank_detail.evaluate("node => node.open")
+            rank_summary.focus()
+            page.keyboard.press("Space")
+            assert rank_detail.evaluate("node => node.open")
+            expect(rank_summary).to_be_focused()
+            expect(rank_detail.locator(".rank-list > li").last).to_be_visible()
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            cols = rank_detail.locator(".rank-grid").evaluate(
+                "node => getComputedStyle(node).gridTemplateColumns.split(' ').length")
+            assert cols == (1 if page.viewport_size["width"] <= 640 else 2)
+            page.keyboard.press("Tab")
+            expect(inventory_summary).to_be_focused()
+            rank_summary.focus()
+            page.keyboard.press("Enter")
+            assert not rank_detail.evaluate("node => node.open")
+            expect(rank_detail.locator(".rank-list > li").last).to_be_hidden()
+            # The same native disclosure works with a pointing device.
+            rank_summary.click()
+            assert rank_detail.evaluate("node => node.open")
+            rank_summary.click()
+            assert not rank_detail.evaluate("node => node.open")
         inventory_summary.focus()
         page.keyboard.press("Space")
-        assert not page.locator("#inventory details").evaluate("node => node.open")
+        assert not inventory_detail.evaluate("node => node.open")
         expect(inventory_summary).to_be_focused()
         page.keyboard.press("Enter")
-        assert page.locator("#inventory details").evaluate("node => node.open")
+        assert inventory_detail.evaluate("node => node.open")
 
 
 def long_navigation_fixtures(base):
@@ -238,6 +322,7 @@ def summary_return_check(page, url):
 
 def check_long_navigation(browser, base, binary):
     activations = 0
+    rank_returns = 0
     cases = long_navigation_fixtures(base)
     for name, flags, code, counts in cases:
         tree = base / name
@@ -268,6 +353,32 @@ def check_long_navigation(browser, base, binary):
                 "#error-findings", "#warning-findings", "#inventory",
                 *(["#report-title"] * sum(count >= 20 for count in counts)),
             ]
+            # Combine the new ranking disclosure and original return action
+            # in the same real long report. There are no focus stops in rank
+            # rows; Tab moves straight to the full inventory's summary.
+            assert_rankings(page, report)
+            rank = page.locator("#inventory .rank-details")
+            rank_summary = rank.locator("summary")
+            assert not rank.evaluate("el => el.open")
+            rank_summary.focus()
+            page.keyboard.press("Space")
+            assert rank.evaluate("el => el.open")
+            expect(rank.locator(".rank-list > li").last).to_be_visible()
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            page.keyboard.press("Tab")
+            inventory_summary = page.locator("#inventory .inventory-details > summary")
+            expect(inventory_summary).to_be_focused()
+            if counts[2] >= 20:
+                page.keyboard.press("Tab")
+                inventory_return = page.locator("#inventory .inventory-details > .section-return > a")
+                expect(inventory_return).to_be_focused()
+                page.keyboard.press("Enter")
+                summary_return_check(page, url)
+                rank_returns += 1
+            rank_summary.focus()
+            page.keyboard.press("Space")
+            assert not rank.evaluate("el => el.open")
+            expect(rank_summary).to_be_focused()
             for selector, rows_selector, items in groups:
                 detail = page.locator(selector)
                 rows = detail.locator(rows_selector)
@@ -350,8 +461,10 @@ def check_long_navigation(browser, base, binary):
             assert snapshot(tree) == before, "source tree was changed"
             page.close()
     assert activations == 28
+    assert rank_returns == 6
     print(f"PASS: {len(cases)} long-navigation states × 320/1280, {activations} native returns "
-          "(keyboard + touch/click), threshold, focus, print, raw paths, no requests or changes")
+          f"(keyboard + touch/click), {rank_returns} ranking-to-inventory returns, "
+          "threshold, focus, print, raw paths, no requests or changes")
 
 
 def main():
