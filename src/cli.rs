@@ -1,8 +1,9 @@
 //! Offline terminal interface. Parsing is independent of filesystem access.
 use crate::model::{Issue, Limits, ScanReport, Severity, MAX_DEPTH, MAX_ENTRIES};
-use crate::policy::Budgets;
+use crate::policy::{Budgets, DimensionMultiple};
 use std::ffi::OsString;
 use std::io::{self, Write};
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 
 const HELP: &str = "\
@@ -20,6 +21,7 @@ Examples:
   toris-asset-doctor scan ./assets --html > asset-report.html
   toris-asset-doctor scan ./assets --jpeg --json
   toris-asset-doctor scan ./assets --max-edge-pixels 2048 --max-file-bytes 2097152
+  toris-asset-doctor scan ./sprites --dimension-multiple 16x8
 
 Options:
   --json             Print one versioned JSON report instead of text.
@@ -31,6 +33,7 @@ Options:
   --max-edge-pixels N  Review sides over N pixels (default 4096).
   --max-file-bytes N   Review files over N bytes (default 8388608).
   --max-image-pixels N Review images over N encoded pixels (off by default).
+  --dimension-multiple WxH Review encoded dimensions not divisible by W and H (opt-in).
   -h, --help         Show this help.
   -V, --version      Show the version.
   --                 Treat the following argument as a literal path.
@@ -40,6 +43,7 @@ Exit codes: 0 = complete, no findings; 1 = complete, findings present;
 
 Budget thresholds are positive decimal integers; edge values fit in u32,
 byte and pixel-count values fit in u64. Equality is allowed. See docs/BUDGETS.md.
+Dimension multiples use two positive decimal u32 values separated by lowercase x.
 
 ROOT defaults to the current folder. Use ./scan or -- scan for a folder named
 scan, or ./--name for a folder whose name begins with '-'.
@@ -103,6 +107,26 @@ fn budget_value(value: Option<OsString>, flag: &str, maximum: u64) -> Result<u64
         .ok_or_else(error)
 }
 
+fn dimension_multiple_value(value: Option<OsString>) -> Result<DimensionMultiple, String> {
+    let parse_side = |side: &str| {
+        if side.is_empty() || !side.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        side.parse::<NonZeroU32>().ok()
+    };
+    value
+        .as_deref()
+        .and_then(|s| s.to_str())
+        .and_then(|s| s.split_once('x'))
+        .and_then(|(w, h)| {
+            Some(DimensionMultiple {
+                width: parse_side(w)?,
+                height: parse_side(h)?,
+            })
+        })
+        .ok_or_else(|| usage_error("--dimension-multiple needs WIDTHxHEIGHT with positive decimal integers from 1 to 4294967295."))
+}
+
 fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
     let mut args = args.into_iter().peekable();
     if args.peek().is_some_and(|s| s == "scan") {
@@ -132,6 +156,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
     let mut edge_budget = None;
     let mut file_budget = None;
     let mut pixel_budget = None;
+    let mut dimension_multiple = None;
     let mut seen_entries = false;
     let mut seen_depth = false;
     let mut literal = false;
@@ -193,10 +218,21 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
                     pixel_budget = Some(budget_value(args.next(), "--max-image-pixels", u64::MAX)?);
                     continue;
                 }
+                Some("--dimension-multiple") if dimension_multiple.is_none() => {
+                    dimension_multiple = Some(dimension_multiple_value(args.next())?);
+                    continue;
+                }
                 Some(
-                    "--json" | "--html" | "--jpeg" | "--require-assets" | "--max-entries"
-                    | "--max-depth" | "--max-edge-pixels" | "--max-file-bytes"
-                    | "--max-image-pixels",
+                    "--json"
+                    | "--html"
+                    | "--jpeg"
+                    | "--require-assets"
+                    | "--max-entries"
+                    | "--max-depth"
+                    | "--max-edge-pixels"
+                    | "--max-file-bytes"
+                    | "--max-image-pixels"
+                    | "--dimension-multiple",
                 ) => {
                     return Err(usage_error("Duplicate option."));
                 }
@@ -228,6 +264,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
             max_edge_pixels: edge_budget.unwrap_or(defaults.max_edge_pixels),
             max_file_bytes: file_budget.unwrap_or(defaults.max_file_bytes),
             max_image_pixels: pixel_budget,
+            dimension_multiple,
         },
         flags,
     })

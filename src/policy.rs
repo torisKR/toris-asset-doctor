@@ -2,17 +2,27 @@
 //! These budgets are not device limits and do not predict importer support.
 
 use crate::model::{Asset, ImageFormat, Issue};
+use std::num::NonZeroU32;
 
 const EDGE_BUDGET_PX: u32 = 4096;
 const FILE_BUDGET_BYTES: u64 = 8 * 1024 * 1024;
 
-/// Project-specific advisory thresholds, separate from the scan traversal caps.
-/// Pixel area is opt-in and always describes encoded dimensions, not memory.
+/// Desired independently aligned encoded image axes.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DimensionMultiple {
+    pub width: NonZeroU32,
+    pub height: NonZeroU32,
+}
+
+/// Project-specific advisory thresholds and optional dimension alignment,
+/// separate from the scan traversal caps. Pixel area is opt-in and always
+/// describes encoded dimensions, not memory.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Budgets {
     pub max_edge_pixels: u32,
     pub max_file_bytes: u64,
     pub max_image_pixels: Option<u64>,
+    pub dimension_multiple: Option<DimensionMultiple>,
 }
 
 impl Default for Budgets {
@@ -21,6 +31,7 @@ impl Default for Budgets {
             max_edge_pixels: EDGE_BUDGET_PX,
             max_file_bytes: FILE_BUDGET_BYTES,
             max_image_pixels: None,
+            dimension_multiple: None,
         }
     }
 }
@@ -77,6 +88,25 @@ pub fn evaluate(assets: &[Asset], budgets: &Budgets) -> Vec<Issue> {
                     &asset.path,
                     format!(
                         "{format} has {pixels} encoded pixels ({} x {} px). Review images over {max_pixels} encoded pixels.",
+                        asset.width, asset.height
+                    ),
+                ));
+            }
+        }
+        if let Some(multiple) = budgets.dimension_multiple {
+            let width = multiple.width.get();
+            let height = multiple.height.get();
+            let width_remainder = asset.width % width;
+            let height_remainder = asset.height % height;
+            if width_remainder != 0 || height_remainder != 0 {
+                issues.push(Issue::warning(
+                    match asset.format {
+                        ImageFormat::Png => "PNG_DIMENSION_MISALIGNED",
+                        ImageFormat::Jpeg => "JPEG_DIMENSION_MISALIGNED",
+                    },
+                    &asset.path,
+                    format!(
+                        "{format} has {} x {} px encoded dimensions. Review alignment to {width} x {height} px (width remainder {width_remainder} px, height remainder {height_remainder} px).",
                         asset.width, asset.height
                     ),
                 ));
