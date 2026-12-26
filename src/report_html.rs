@@ -1,7 +1,7 @@
 //! Self-contained, offline HTML view of the same sorted report as --json.
 //! Dynamic content is text only; no asset bytes, scripts, external resources,
 //! generated links to files, absolute root, timestamps or filesystem writes.
-use crate::model::{Asset, Issue, ScanReport, Severity};
+use crate::model::{Asset, ImageFormat, Issue, ScanReport, Severity};
 use std::io::{self, Write};
 
 const HEADER: &str = r#"<!doctype html>
@@ -32,6 +32,13 @@ h2{font-size:1.25rem;line-height:1.35}
 .metric dt,.hint{color:var(--muted);font-size:.87rem}
 .metric dt{font-weight:650}.metric dd{font-size:1.65rem;font-weight:720;font-variant-numeric:tabular-nums;line-height:1.35}
 .metric.warning dd{color:var(--warn)}.metric.error dd{color:var(--bad)}
+.format-summary{margin-top:16px;padding-top:12px;border-top:1px solid var(--line)}
+.format-summary>.hint{margin-top:8px}
+.format-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,200px),1fr));gap:8px;margin-top:8px}
+.format-card{padding:10px;border:1px solid var(--line);border-radius:8px;min-width:0;overflow-wrap:anywhere}
+.format-card dt{font-weight:720;color:var(--teal)}
+.format-card dd{font-size:.87rem;color:var(--muted)}
+.format-count,.format-bytes{color:var(--ink);font-weight:700}
 .jump{display:flex;flex-wrap:wrap;gap:7px;margin-top:12px}
 .section-return{padding:12px 14px}
 .jump a,.section-return a{color:var(--teal);font-weight:700;text-decoration:none;border:1px solid var(--line);padding:9px 12px;min-height:44px;display:inline-flex;align-items:center;border-radius:6px}
@@ -227,6 +234,56 @@ fn metric(out: &mut impl Write, class: &str, label: &str, count: usize) -> io::R
         out,
         r#"<div class="metric {class}"><dt>{label}</dt><dd>{count}</dd></div>"#
     )
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+struct FormatTotal {
+    records: usize,
+    bytes: u128,
+}
+
+fn format_totals(assets: &[Asset]) -> [FormatTotal; 2] {
+    let mut totals = [FormatTotal::default(); 2];
+    for asset in assets {
+        let index = match asset.format {
+            ImageFormat::Png => 0,
+            ImageFormat::Jpeg => 1,
+        };
+        totals[index].records += 1;
+        // A sum of up to MAX_ENTRIES u64 file lengths can exceed u64.
+        totals[index].bytes += u128::from(asset.bytes);
+    }
+    totals
+}
+
+fn format_summary(out: &mut impl Write, report: &ScanReport) -> io::Result<()> {
+    writeln!(
+        out,
+        r#"<section class="format-summary" aria-labelledby="format-summary-title" aria-describedby="format-summary-hint"><h2 id="format-summary-title">Observed metadata by format</h2><dl class="format-grid">"#
+    )?;
+    let formats = [ImageFormat::Png, ImageFormat::Jpeg];
+    let count = if report.include_jpeg { 2 } else { 1 };
+    for (format, total) in formats
+        .into_iter()
+        .zip(format_totals(&report.assets))
+        .take(count)
+    {
+        writeln!(
+            out,
+            r#"<div class="format-card"><dt>{}</dt><dd>Metadata records: <span class="number format-count">{}</span></dd><dd>File bytes: <span class="number format-bytes">{}</span></dd></div>"#,
+            format.label(),
+            total.records,
+            total.bytes
+        )?;
+    }
+    write!(
+        out,
+        r#"</dl><p class="hint format-hint" id="format-summary-hint">Only records with successfully read headers are counted; malformed or unread headers are excluded. File bytes sum the reported file lengths, not physical disk use or decoded memory."#
+    )?;
+    if !report.complete {
+        write!(out, " Observed subset only — the scan was incomplete.")?;
+    }
+    writeln!(out, "</p></section>")
 }
 
 // Keep short sections compact, while providing an in-flow return action at
@@ -455,11 +512,13 @@ pub(crate) fn write_html(out: &mut impl Write, report: &ScanReport) -> io::Resul
         "Warnings",
         warnings,
     )?;
-    writeln!(
+    write!(
         out,
-        r##"</dl><nav class="jump" aria-label="Report sections"><a href="#error-findings">Errors ({errors})</a><a href="#warning-findings">Warnings ({warnings})</a><a href="#inventory">{scope} inventory ({})</a></nav></header>"##,
+        r##"</dl><nav class="jump" aria-label="Report sections"><a href="#error-findings">Errors ({errors})</a><a href="#warning-findings">Warnings ({warnings})</a><a href="#inventory">{scope} inventory ({})</a></nav>"##,
         report.assets.len()
     )?;
+    format_summary(out, report)?;
+    writeln!(out, "</header>")?;
     writeln!(
         out,
         r#"<section class="panel" aria-labelledby="findings-title"><h2 id="findings-title">Findings</h2><p class="hint">Grouped by severity, ordered by relative path within each group. Expand or collapse a group to review its findings.</p>"#
@@ -623,6 +682,55 @@ mod tests {
             assert_eq!(largest_assets(&assets, metric), expected[..LARGEST_COUNT]);
         }
         assert_eq!(assets, original);
+    }
+
+    #[test]
+    fn format_totals_keep_exact_counts_and_bytes_beyond_u64() {
+        use crate::model::MAX_ENTRIES;
+        let assets: Vec<_> = (0..MAX_ENTRIES)
+            .map(|i| Asset {
+                format: if i % 2 == 0 {
+                    ImageFormat::Png
+                } else {
+                    ImageFormat::Jpeg
+                },
+                path: format!("asset-{i:05}"),
+                width: 1,
+                height: 1,
+                bytes: u64::MAX - i as u64,
+            })
+            .collect();
+        let count = MAX_ENTRIES / 2;
+        let even_sum = count as u128 * (u128::from(u64::MAX) - (count as u128 - 1));
+        let expected = [
+            FormatTotal {
+                records: count,
+                bytes: even_sum,
+            },
+            FormatTotal {
+                records: count,
+                bytes: even_sum - count as u128,
+            },
+        ];
+        assert_eq!(format_totals(&assets), expected);
+        assert_eq!(format_totals(&[]), [FormatTotal::default(); 2]);
+        // Check the full decimal representation, not just the accumulator.
+        let report = ScanReport {
+            include_jpeg: true,
+            assets,
+            complete: false,
+            ..ScanReport::default()
+        };
+        let mut bytes = Vec::new();
+        format_summary(&mut bytes, &report).unwrap();
+        let html = String::from_utf8(bytes).unwrap();
+        for total in expected {
+            assert!(html.contains(&format!(
+                r#"class="number format-bytes">{}</span>"#,
+                total.bytes
+            )));
+        }
+        assert!(html.contains("Observed subset only"));
     }
 
     #[test]

@@ -46,3 +46,4 @@ fi
 "$python" -B tests/html_report.py --chromium-executable "$browser"
 "$python" -B tests/html_path_note.py --chromium-executable "$browser"
 "$python" -B tests/html_appearance.py --chromium-executable "$browser"
+"$python" -B tests/html_format_summary.py --chromium-executable "$browser"

@@ -52,6 +52,15 @@ additional command flag, script, or dependency. Print uses the original light
 palette, regardless of the screen appearance, so the report stays suitable for
 paper. Appearance does not change the scan result, findings or exit status.
 
+Under the summary links, **Observed metadata by format** shows the exact count
+and summed file metadata lengths (bytes) for PNG records and, only with
+`--jpeg`, JPEG records. Selected formats with no metadata records show zero
+rather than disappearing. Only successfully read headers are included, even
+when there are budget or portability findings; malformed, skipped or unread
+headers are not counted. An incomplete scan totals the observed subset only.
+These are per-record file lengths, not the size of all files in the directory,
+unique or allocated disk storage, a packaged build, or decoded/GPU memory.
+
 Each expanded findings group or metadata inventory with at least 20 rows
 has a **Back to report summary** link after its last row. It returns to the
 report title and focus; press Tab to reach the section links again. Short
