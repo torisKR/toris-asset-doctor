@@ -1,5 +1,6 @@
 //! Offline terminal interface. Parsing is independent of filesystem access.
 use crate::model::{Issue, Limits, ScanReport, Severity, MAX_DEPTH, MAX_ENTRIES};
+use crate::policy::Budgets;
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -17,6 +18,7 @@ Examples:
   toris-asset-doctor scan ./assets --json
   toris-asset-doctor scan ./assets --html > asset-report.html
   toris-asset-doctor scan ./assets --jpeg --json
+  toris-asset-doctor scan ./assets --max-edge-pixels 2048 --max-file-bytes 2097152
 
 Options:
   --json             Print one versioned JSON report instead of text.
@@ -24,12 +26,18 @@ Options:
   --jpeg             Add .jpg/.jpeg encoded frame metadata (opt-in).
   --max-entries N    Stop after at most N directory entries (1..20000, default 20000).
   --max-depth N      Limit directory recursion (1..32, default 32).
+  --max-edge-pixels N  Review sides over N pixels (default 4096).
+  --max-file-bytes N   Review files over N bytes (default 8388608).
+  --max-image-pixels N Review images over N encoded pixels (off by default).
   -h, --help         Show this help.
   -V, --version      Show the version.
   --                 Treat the following argument as a literal path.
 
 Exit codes: 0 = complete, no findings; 1 = complete, findings present;
             2 = argument error, scan error, incomplete scan, or output failure.
+
+Budget thresholds are positive decimal integers; edge values fit in u32,
+byte and pixel-count values fit in u64. Equality is allowed. See docs/BUDGETS.md.
 
 ROOT defaults to the current folder. Use ./scan or -- scan for a folder named
 scan, or ./--name for a folder whose name begins with '-'.
@@ -56,6 +64,7 @@ enum Command {
         root: PathBuf,
         format: Format,
         limits: Limits,
+        budgets: Budgets,
         jpeg: bool,
     },
 }
@@ -71,6 +80,17 @@ fn limit_value(value: Option<OsString>, flag: &str, maximum: usize) -> Result<us
         .and_then(|s| s.to_str())
         .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
         .and_then(|s| s.parse::<usize>().ok())
+        .filter(|n| (1..=maximum).contains(n))
+        .ok_or_else(error)
+}
+
+fn budget_value(value: Option<OsString>, flag: &str, maximum: u64) -> Result<u64, String> {
+    let error = || usage_error(format!("{flag} needs an integer from 1 to {maximum}."));
+    value
+        .as_deref()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|s| s.parse::<u64>().ok())
         .filter(|n| (1..=maximum).contains(n))
         .ok_or_else(error)
 }
@@ -101,6 +121,9 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
     let mut format = Format::Text;
     let mut limits = Limits::default();
     let mut jpeg = false;
+    let mut edge_budget = None;
+    let mut file_budget = None;
+    let mut pixel_budget = None;
     let mut seen_entries = false;
     let mut seen_depth = false;
     let mut literal = false;
@@ -142,7 +165,26 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
                     seen_depth = true;
                     continue;
                 }
-                Some("--json" | "--html" | "--jpeg" | "--max-entries" | "--max-depth") => {
+                Some("--max-edge-pixels") if edge_budget.is_none() => {
+                    edge_budget = Some(budget_value(
+                        args.next(),
+                        "--max-edge-pixels",
+                        u64::from(u32::MAX),
+                    )? as u32);
+                    continue;
+                }
+                Some("--max-file-bytes") if file_budget.is_none() => {
+                    file_budget = Some(budget_value(args.next(), "--max-file-bytes", u64::MAX)?);
+                    continue;
+                }
+                Some("--max-image-pixels") if pixel_budget.is_none() => {
+                    pixel_budget = Some(budget_value(args.next(), "--max-image-pixels", u64::MAX)?);
+                    continue;
+                }
+                Some(
+                    "--json" | "--html" | "--jpeg" | "--max-entries" | "--max-depth"
+                    | "--max-edge-pixels" | "--max-file-bytes" | "--max-image-pixels",
+                ) => {
                     return Err(usage_error("Duplicate option."));
                 }
                 _ if arg.as_encoded_bytes().starts_with(b"-") => {
@@ -164,10 +206,16 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
             return Err(usage_error("-- must be followed by exactly one path."));
         }
     }
+    let defaults = Budgets::default();
     Ok(Command::Scan {
         root: root.unwrap_or_else(|| PathBuf::from(".")),
         format,
         limits,
+        budgets: Budgets {
+            max_edge_pixels: edge_budget.unwrap_or(defaults.max_edge_pixels),
+            max_file_bytes: file_budget.unwrap_or(defaults.max_file_bytes),
+            max_image_pixels: pixel_budget,
+        },
         jpeg,
     })
 }
@@ -333,6 +381,7 @@ fn failed_report(message: String, include_jpeg: bool) -> ScanReport {
 fn scan_and_report(
     root: &Path,
     limits: &Limits,
+    budgets: &Budgets,
     format: Format,
     jpeg: bool,
     out: &mut impl Write,
@@ -353,7 +402,7 @@ fn scan_and_report(
     };
     report
         .issues
-        .extend(crate::policy::evaluate(&report.assets));
+        .extend(crate::policy::evaluate(&report.assets, budgets));
     report.sort();
     let code = if !report.complete {
         2
@@ -391,8 +440,9 @@ fn run_with(
             root,
             format,
             limits,
+            budgets,
             jpeg,
-        }) => scan_and_report(&root, &limits, format, jpeg, out, err),
+        }) => scan_and_report(&root, &limits, &budgets, format, jpeg, out, err),
         Err(message) => {
             writeln!(err, "toris-asset-doctor: {}", terminal_text(&message))?;
             Ok(2)
@@ -447,6 +497,7 @@ mod tests {
             root,
             format,
             limits,
+            budgets,
             jpeg,
         } = parsed(&[
             "scan",
@@ -464,6 +515,7 @@ mod tests {
         assert_eq!(root, PathBuf::from("한글 assets"));
         assert_eq!(format, Format::Json);
         assert!(!jpeg);
+        assert_eq!(budgets, Budgets::default());
         assert_eq!(limits.max_depth, 1);
         assert_eq!(limits.max_entries, 20_000);
     }

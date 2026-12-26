@@ -45,7 +45,7 @@ The existing non-regular entry, link, unsupported path, and I/O diagnostics
 still apply. Both selected formats use the existing default thresholds:
 4096 pixels on either encoded axis and 8 MiB per file (strictly greater,
 equality allowed). These are advisory, not decoded-memory, importer, color,
-GPU or platform limits.
+GPU or platform limits. Both formats also support the [optional project budgets](BUDGETS.md).
 
 Invalid or unsupported JPEG header findings yield exit **1** if the scan
 otherwise completed. Header resource limits, I/O failures or incomplete

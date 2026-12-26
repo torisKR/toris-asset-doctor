@@ -72,6 +72,22 @@ def main():
         expected=[{'path':name,'width':i+1,'height':2,'bytes':len(source[name])} for i,name in enumerate(names)]
         require(good['assets']==sorted(expected,key=lambda x:x['path']),good)
         require(run(binary,base/'one',['assets','--json'],0)==w, 'bare root differed from scan command')
+        # Decode the exact same schema when opt-in thresholds change findings.
+        budget=['--max-edge-pixels','2','--max-file-bytes','1','--max-image-pixels','4']
+        _,review=report(binary,base/'one',args+budget,1)
+        require(review['complete'] and review['assets']==good['assets'],review)
+        require(review['entries_seen']==good['entries_seen'],review)
+        expected=[]
+        for a in good['assets']:
+            codes=['PNG_FILE_LARGE']
+            if max(a['width'],a['height'])>2:
+                codes.append('PNG_DIMENSION_LARGE')
+            if a['width']*a['height']>4:
+                codes.append('PNG_PIXEL_COUNT_LARGE')
+            expected.extend((a['path'],code) for code in codes)
+        require([(i['path'],i['code']) for i in review['issues']]==sorted(expected),review)
+        require(all(i['severity']=='warning' for i in review['issues']),review)
+        require(run(binary,base/'one',args+['--max-edge-pixels','4096','--max-file-bytes','8388608'],0)==w, 'explicit defaults differed')
         # The tool promises header preflight only, not IDAT verification:
         # an intact 33-byte header is sufficient input to its scope.
         asset=base/'one'/'assets'/'header-only.png'

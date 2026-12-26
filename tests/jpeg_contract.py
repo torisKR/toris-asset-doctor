@@ -136,6 +136,21 @@ def main():
         assert value["entries_seen"] == plain["entries_seen"]
         assert {a["path"]: (a["format"], a["width"], a["height"], a["bytes"]) for a in value["assets"]} == files
 
+        # Custom limits affect both formats without changing schema or metadata.
+        review = report("mixed", 1, "--max-edge-pixels", "800", "--max-file-bytes", "100", "--max-image-pixels", "960000")
+        assert review["complete"] and review["assets"] == value["assets"]
+        expected = []
+        for a in value["assets"]:
+            label = a["format"].upper()
+            if max(a["width"], a["height"]) > 800:
+                expected.append((a["path"], f"{label}_DIMENSION_LARGE"))
+            if a["bytes"] > 100:
+                expected.append((a["path"], f"{label}_FILE_LARGE"))
+            if a["width"] * a["height"] > 960000:
+                expected.append((a["path"], f"{label}_PIXEL_COUNT_LARGE"))
+        assert [(i["path"], i["code"]) for i in review["issues"]] == sorted(expected)
+        assert all(i["severity"] == "warning" for i in review["issues"])
+
         # Existing default budgets are strictly greater for either format.
         # Header-only specimens deliberately need not decode as complete images.
         limits = base / "budgets"

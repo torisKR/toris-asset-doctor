@@ -6,14 +6,33 @@ use crate::model::{Asset, ImageFormat, Issue};
 const EDGE_BUDGET_PX: u32 = 4096;
 const FILE_BUDGET_BYTES: u64 = 8 * 1024 * 1024;
 
+/// Project-specific advisory thresholds, separate from the scan traversal caps.
+/// Pixel area is opt-in and always describes encoded dimensions, not memory.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Budgets {
+    pub max_edge_pixels: u32,
+    pub max_file_bytes: u64,
+    pub max_image_pixels: Option<u64>,
+}
+
+impl Default for Budgets {
+    fn default() -> Self {
+        Self {
+            max_edge_pixels: EDGE_BUDGET_PX,
+            max_file_bytes: FILE_BUDGET_BYTES,
+            max_image_pixels: None,
+        }
+    }
+}
+
 /// Return warnings in path, code, then message order, independent of traversal order.
 /// Paths are slash-separated, UTF-8 and relative to the scan root.
-pub fn evaluate(assets: &[Asset]) -> Vec<Issue> {
+pub fn evaluate(assets: &[Asset], budgets: &Budgets) -> Vec<Issue> {
     let mut issues = Vec::new();
     let mut names = Vec::with_capacity(assets.len());
     for asset in assets {
         let format = asset.format.label();
-        if asset.width > EDGE_BUDGET_PX || asset.height > EDGE_BUDGET_PX {
+        if asset.width > budgets.max_edge_pixels || asset.height > budgets.max_edge_pixels {
             issues.push(Issue::warning(
                 match asset.format {
                     ImageFormat::Png => "PNG_DIMENSION_LARGE",
@@ -22,11 +41,17 @@ pub fn evaluate(assets: &[Asset]) -> Vec<Issue> {
                 &asset.path,
                 format!(
                     "{format} is {} x {} px. Check your target texture budget for sides over {} px.",
-                    asset.width, asset.height, EDGE_BUDGET_PX
+                    asset.width, asset.height, budgets.max_edge_pixels
                 ),
             ));
         }
-        if asset.bytes > FILE_BUDGET_BYTES {
+        if asset.bytes > budgets.max_file_bytes {
+            // Preserve the original default message exactly.
+            let budget = if budgets.max_file_bytes == FILE_BUDGET_BYTES {
+                "8 MiB".to_owned()
+            } else {
+                format!("{} bytes", budgets.max_file_bytes)
+            };
             issues.push(Issue::warning(
                 match asset.format {
                     ImageFormat::Png => "PNG_FILE_LARGE",
@@ -34,10 +59,28 @@ pub fn evaluate(assets: &[Asset]) -> Vec<Issue> {
                 },
                 &asset.path,
                 format!(
-                    "{format} is {} bytes on disk. Review files over 8 MiB for download or package size.",
+                    "{format} is {} bytes on disk. Review files over {budget} for download or package size.",
                     asset.bytes
                 ),
             ));
+        }
+        // Both factors are u32; their product fits in u64 without overflow,
+        // including the largest PNG header dimensions the scanner accepts.
+        let pixels = u64::from(asset.width) * u64::from(asset.height);
+        if let Some(max_pixels) = budgets.max_image_pixels {
+            if pixels > max_pixels {
+                issues.push(Issue::warning(
+                    match asset.format {
+                        ImageFormat::Png => "PNG_PIXEL_COUNT_LARGE",
+                        ImageFormat::Jpeg => "JPEG_PIXEL_COUNT_LARGE",
+                    },
+                    &asset.path,
+                    format!(
+                        "{format} has {pixels} encoded pixels ({} x {} px). Review images over {max_pixels} encoded pixels.",
+                        asset.width, asset.height
+                    ),
+                ));
+            }
         }
         names.push((
             asset.format,
@@ -98,14 +141,17 @@ mod tests {
 
     #[test]
     fn budgets_are_strictly_greater_and_accept_non_square_non_power_of_two() {
-        let issues = evaluate(&[
-            asset("a.png", 4096, 37, FILE_BUDGET_BYTES),
-            asset("b.png", 3, 4095, FILE_BUDGET_BYTES - 1),
-            asset("c.png", 4097, 2, 64),
-            asset("d.png", 1, 4097, 64),
-            asset("e.png", 4097, 4098, FILE_BUDGET_BYTES + 1),
-            asset("f.png", 13, 7, FILE_BUDGET_BYTES + 1),
-        ]);
+        let issues = evaluate(
+            &[
+                asset("a.png", 4096, 37, FILE_BUDGET_BYTES),
+                asset("b.png", 3, 4095, FILE_BUDGET_BYTES - 1),
+                asset("c.png", 4097, 2, 64),
+                asset("d.png", 1, 4097, 64),
+                asset("e.png", 4097, 4098, FILE_BUDGET_BYTES + 1),
+                asset("f.png", 13, 7, FILE_BUDGET_BYTES + 1),
+            ],
+            &Budgets::default(),
+        );
         let pairs: Vec<_> = issues.iter().map(|i| (i.path.as_str(), i.code)).collect();
         assert_eq!(
             pairs,
@@ -141,9 +187,9 @@ mod tests {
             "한글/hero.png",
         ];
         let mut assets: Vec<_> = inputs.iter().map(|p| asset(p, 96, 31, 96)).collect();
-        let before = evaluate(&assets);
+        let before = evaluate(&assets, &Budgets::default());
         assets.reverse();
-        let after = evaluate(&assets);
+        let after = evaluate(&assets, &Budgets::default());
         let rows = |items: &[Issue]| -> Vec<(String, &'static str, String)> {
             items
                 .iter()
@@ -180,7 +226,7 @@ mod tests {
             .rev()
             .map(|n| asset(&make_name(n), 1, 1, 67))
             .collect();
-        let issues = evaluate(&assets);
+        let issues = evaluate(&assets, &Budgets::default());
         assert_eq!(issues.len(), assets.len());
         assert!(issues
             .iter()
@@ -195,7 +241,7 @@ mod tests {
             asset("art/\"A\nB.png", 1, 1, 67),
             asset("art/\"a\nb.PNG", 1, 1, 67),
         ];
-        let issues = evaluate(&assets);
+        let issues = evaluate(&assets, &Budgets::default());
         assert_eq!(issues.len(), 2);
         for (issue, peer) in issues.iter().zip(assets.iter().rev()) {
             assert!(issue.message.contains(&format!("{:?}", peer.path)));
@@ -205,6 +251,6 @@ mod tests {
 
     #[test]
     fn empty_input_has_no_issues() {
-        assert!(evaluate(&[]).is_empty());
+        assert!(evaluate(&[], &Budgets::default()).is_empty());
     }
 }

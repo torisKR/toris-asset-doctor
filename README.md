@@ -55,7 +55,7 @@ The scan is local and read-only. There is no account, API key, upload, project s
 | `PNG_PATH_CASE_COLLISION` | Distinct relative PNG paths are equal after ASCII case folding. | Rename conflicting paths to avoid problems when moving to case-insensitive filesystems. |
 | `PNG_PATH_WINDOWS_INCOMPATIBLE` | A relative PNG path uses an ordinary Windows-incompatible name, or a regular file would end in `.png` only after Windows name trimming. | Rename the affected file or folder before sharing or building on Windows. |
 
-Thresholds are advisory, not platform certification. Exactly 4,096 pixels and exactly 8 MiB do not trigger these warnings. A file may have more than one finding. Mixed-case path collisions can only be detected when both files actually coexist in the scanned tree. They are not checked against the Git index or by Unicode normalization; a case-sensitive working tree or CI can expose such conflicts before someone checks out the assets on a case-insensitive filesystem.
+Thresholds are advisory, not platform certification. For project-specific side, file-byte and optional encoded pixel-count thresholds, see [Choose per-image project budgets](docs/BUDGETS.md). Exactly 4,096 pixels and exactly 8 MiB do not trigger these warnings. A file may have more than one finding. Mixed-case path collisions can only be detected when both files actually coexist in the scanned tree. They are not checked against the Git index or by Unicode normalization; a case-sensitive working tree or CI can expose such conflicts before someone checks out the assets on a case-insensitive filesystem.
 
 The Windows-name check covers reserved punctuation, device names such as
 `CON.png` (including COM/LPT aliases with superscript digits), leading/trailing
