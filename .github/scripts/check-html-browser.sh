@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# Run after cargo build --release. Uses runner-provided Python 3.12 and OS
+# libraries, not a general-purpose browser or OS dependency installer.
+set -euo pipefail
+
+if [[ "$(uname -s)" != Linux || "$(uname -m)" != x86_64 ]]; then
+    echo "The pinned browser harness requires Linux x86_64." >&2
+    exit 1
+fi
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
+work="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/asset-doctor-browser.XXXXXX")"
+trap 'rm -rf -- "$work"' EXIT
+
+python3.12 -m venv "$work/venv"
+python="$work/venv/bin/python"
+"$python" -m pip --isolated --disable-pip-version-check install \
+    --no-cache-dir --require-hashes --only-binary=:all: \
+    --index-url https://pypi.org/simple \
+    -r tests/browser-requirements-linux-x64.txt
+"$python" -m pip --isolated --disable-pip-version-check check
+
+# Official Chrome for Testing manifest:
+# https://googlechromelabs.github.io/chrome-for-testing/151.0.7922.34.json
+# SHA-256 recorded from the official linux64 headless shell archive.
+version=151.0.7922.34
+digest=3cfc2bd00d1bafcf8a68dc74c9c92bb7150ddc8d26ade948a776316e1cec4f14
+archive="$work/chrome-headless-shell-linux64.zip"
+curl --fail --silent --show-error --location --retry 3 \
+    --proto '=https' --proto-redir '=https' \
+    --connect-timeout 20 --max-time 180 \
+    "https://storage.googleapis.com/chrome-for-testing-public/$version/linux64/chrome-headless-shell-linux64.zip" \
+    --output "$archive"
+printf '%s  %s\n' "$digest" "$archive" | sha256sum --check -
+unzip -q "$archive" -d "$work"
+browser="$work/chrome-headless-shell-linux64/chrome-headless-shell"
+observed="$("$browser" --version)"
+printf '%s\n' "$observed"
+if [[ "$observed" != "Google Chrome for Testing $version" ]]; then
+    echo "Unexpected browser version." >&2
+    exit 1
+fi
+
+# Both tests open the actual release CLI reports as local file:// pages.
+# The optional historical --baseline is for one-off compatibility reviews,
+# not a permanent constraint on future intentional changes to the report.
+"$python" -B tests/html_report.py --chromium-executable "$browser"
+"$python" -B tests/html_path_note.py --chromium-executable "$browser"

@@ -35,3 +35,19 @@ jobs:
         run: cargo +1.85.0 build --release --locked --offline
       - name: Decode and check reports from the actual release binary
         run: python tests/json_contract.py
+
+  html-report:
+    name: Offline HTML (Chromium)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the minimum supported Rust
+        run: rustup toolchain install 1.85.0 --profile minimal --no-self-update
+      - name: Build the release executable
+        run: cargo +1.85.0 build --release --locked --offline
+      - name: Open actual generated offline reports
+        shell: bash
+        run: bash .github/scripts/check-html-browser.sh

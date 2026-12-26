@@ -72,3 +72,27 @@ subset.
 
 Use `--json` instead when a CI job needs machine-readable output.
 The `--html` and `--json` options cannot be combined.
+
+## Regression checks for contributors
+
+CI builds with the minimum supported Rust (1.85.0); a separate Ubuntu 24.04
+job opens real generated local reports in Chromium. On Linux x86_64 with
+Python 3.12 and the required browser system libraries already installed, run
+the same browser harness after building the release executable:
+
+```sh
+cargo +1.85.0 build --release --locked --offline
+bash .github/scripts/check-html-browser.sh
+```
+
+Setup downloads hash-locked Python wheels and a version- and SHA-256-pinned
+Chrome for Testing headless shell into a temporary directory. The tests then
+open synthetic file:// reports at narrow and wide viewports, checking findings,
+metadata, keyboard use, literal paths and path notes, no page requests beyond
+the local document, and an unchanged asset tree. No project artwork is used.
+The hosted regression is separate from the native scanner checks.
+
+For manual comparison against a release from before path notes were added,
+`python tests/html_path_note.py --baseline OLD_CLI` also checks JSON/text and HTML
+byte parity (with the new note paragraphs removed). This optional historical
+comparison is not required by the ongoing CI gate.

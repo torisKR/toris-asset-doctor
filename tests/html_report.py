@@ -2,6 +2,7 @@
 
 After cargo build --release and installing Playwright Chromium:
     python tests/html_report.py [PATH_TO_CLI] [--screenshots DIR]
+An installed alternative Chromium can be supplied with --chromium-executable.
 No network access or production artwork at test time.
 """
 import argparse
@@ -209,14 +210,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", nargs="?", type=Path, default=cli)
     parser.add_argument("--screenshots", type=Path)
+    parser.add_argument("--chromium-executable", type=Path)
     args = parser.parse_args()
     binary = args.binary.resolve()
+    browser_options = ({"executable_path": str(args.chromium_executable.resolve())}
+                       if args.chromium_executable else {})
     if args.screenshots:
         args.screenshots.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
         base = Path(tmp).resolve()
         cases = fixtures(base)
-        browser = pw.chromium.launch()
+        browser = pw.chromium.launch(**browser_options)
         for name, flags, code, status in cases:
             tree = base / name
             before = snapshot(tree)
