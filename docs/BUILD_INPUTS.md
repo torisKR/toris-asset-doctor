@@ -12,6 +12,23 @@ names when encountered during recursion; see the
 ## Gate each input root
 
 Install Asset Doctor from source as described in the [quick start](../README.md).
+For a build input folder that must contain PNG metadata, the CLI alone can
+enforce a nonempty inventory:
+
+```sh
+toris-asset-doctor scan "app/assets" --require-assets --json
+```
+
+The option adds an `ASSET_INVENTORY_EMPTY` finding at the scan root and
+returns exit 1 when the scan is complete but no selected metadata records
+were read successfully. This covers empty, wrong-format and invalid-only
+folders without replacing existing file-level findings; it does not imply
+that no matching filenames exist. Incomplete scans still exit 2, with no
+new empty-inventory finding. By default, the empty-inventory rule is off.
+With `--jpeg`, one successfully inventoried PNG **or** JPEG satisfies it;
+use a PNG-only scan when a PNG is specifically required. This is a metadata
+presence check, not complete image validation.
+
 The example below uses Python 3's standard library to scan two roots that
 are both expected to contain PNGs. Save it as `preflight_inputs.py`, replace
 the paths with your build's actual directories, and run

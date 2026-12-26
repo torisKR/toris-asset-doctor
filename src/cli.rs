@@ -16,6 +16,7 @@ Examples:
   toris-asset-doctor                    Scan the current folder.
   toris-asset-doctor ./assets           Scan an asset folder.
   toris-asset-doctor scan ./assets --json
+  toris-asset-doctor scan ./assets --require-assets --json
   toris-asset-doctor scan ./assets --html > asset-report.html
   toris-asset-doctor scan ./assets --jpeg --json
   toris-asset-doctor scan ./assets --max-edge-pixels 2048 --max-file-bytes 2097152
@@ -24,6 +25,7 @@ Options:
   --json             Print one versioned JSON report instead of text.
   --html             Print one offline HTML report instead of text (not with --json).
   --jpeg             Add .jpg/.jpeg encoded frame metadata (opt-in).
+  --require-assets   Warn when a completed scan has no image metadata records.
   --max-entries N    Stop after at most N directory entries (1..20000, default 20000).
   --max-depth N      Limit directory recursion (1..32, default 32).
   --max-edge-pixels N  Review sides over N pixels (default 4096).
@@ -56,6 +58,12 @@ enum Format {
     Html,
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+struct ScanFlags {
+    jpeg: bool,
+    require_assets: bool,
+}
+
 #[derive(Debug)]
 enum Command {
     Help,
@@ -65,7 +73,7 @@ enum Command {
         format: Format,
         limits: Limits,
         budgets: Budgets,
-        jpeg: bool,
+        flags: ScanFlags,
     },
 }
 
@@ -120,7 +128,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
     let mut root = None;
     let mut format = Format::Text;
     let mut limits = Limits::default();
-    let mut jpeg = false;
+    let mut flags = ScanFlags::default();
     let mut edge_budget = None;
     let mut file_budget = None;
     let mut pixel_budget = None;
@@ -151,8 +159,12 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
                 Some("--json") if format == Format::Html => {
                     return Err(usage_error("Choose either --json or --html, not both."));
                 }
-                Some("--jpeg") if !jpeg => {
-                    jpeg = true;
+                Some("--jpeg") if !flags.jpeg => {
+                    flags.jpeg = true;
+                    continue;
+                }
+                Some("--require-assets") if !flags.require_assets => {
+                    flags.require_assets = true;
                     continue;
                 }
                 Some("--max-entries") if !seen_entries => {
@@ -182,8 +194,9 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
                     continue;
                 }
                 Some(
-                    "--json" | "--html" | "--jpeg" | "--max-entries" | "--max-depth"
-                    | "--max-edge-pixels" | "--max-file-bytes" | "--max-image-pixels",
+                    "--json" | "--html" | "--jpeg" | "--require-assets" | "--max-entries"
+                    | "--max-depth" | "--max-edge-pixels" | "--max-file-bytes"
+                    | "--max-image-pixels",
                 ) => {
                     return Err(usage_error("Duplicate option."));
                 }
@@ -216,7 +229,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
             max_file_bytes: file_budget.unwrap_or(defaults.max_file_bytes),
             max_image_pixels: pixel_budget,
         },
-        jpeg,
+        flags,
     })
 }
 
@@ -383,11 +396,11 @@ fn scan_and_report(
     limits: &Limits,
     budgets: &Budgets,
     format: Format,
-    jpeg: bool,
+    flags: ScanFlags,
     out: &mut impl Write,
     err: &mut impl Write,
 ) -> io::Result<u8> {
-    let result = if jpeg {
+    let result = if flags.jpeg {
         crate::scan::scan_with_jpeg(root, limits)
     } else {
         crate::scan::scan(root, limits)
@@ -398,11 +411,26 @@ fn scan_and_report(
             writeln!(err, "toris-asset-doctor: {}", terminal_text(&message))?;
             return Ok(2);
         }
-        Err(message) => failed_report(message, jpeg),
+        Err(message) => failed_report(message, flags.jpeg),
     };
     report
         .issues
         .extend(crate::policy::evaluate(&report.assets, budgets));
+    // Only a completed scan can establish that its selected inventory is
+    // empty. An incomplete scan already fails with exit 2 and must not imply
+    // that no image metadata exists outside the observed subset.
+    if flags.require_assets && report.complete && report.assets.is_empty() {
+        let scope = if report.include_jpeg {
+            "PNG/JPEG"
+        } else {
+            "PNG"
+        };
+        report.issues.push(Issue::warning(
+            "ASSET_INVENTORY_EMPTY",
+            "",
+            format!("No {scope} metadata records were read successfully. Check the asset folder and selected formats; review any header or path findings."),
+        ));
+    }
     report.sort();
     let code = if !report.complete {
         2
@@ -441,8 +469,8 @@ fn run_with(
             format,
             limits,
             budgets,
-            jpeg,
-        }) => scan_and_report(&root, &limits, &budgets, format, jpeg, out, err),
+            flags,
+        }) => scan_and_report(&root, &limits, &budgets, format, flags, out, err),
         Err(message) => {
             writeln!(err, "toris-asset-doctor: {}", terminal_text(&message))?;
             Ok(2)
@@ -498,7 +526,7 @@ mod tests {
             format,
             limits,
             budgets,
-            jpeg,
+            flags,
         } = parsed(&[
             "scan",
             "--max-depth",
@@ -514,7 +542,7 @@ mod tests {
         };
         assert_eq!(root, PathBuf::from("한글 assets"));
         assert_eq!(format, Format::Json);
-        assert!(!jpeg);
+        assert!(!flags.jpeg && !flags.require_assets);
         assert_eq!(budgets, Budgets::default());
         assert_eq!(limits.max_depth, 1);
         assert_eq!(limits.max_entries, 20_000);
