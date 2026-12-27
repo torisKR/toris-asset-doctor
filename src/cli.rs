@@ -1,6 +1,7 @@
 //! Offline terminal interface. Parsing is independent of filesystem access.
 use crate::model::{Issue, Limits, ScanReport, Severity, MAX_DEPTH, MAX_ENTRIES};
 use crate::policy::{AspectRatio, Budgets, DimensionMultiple, ExactDimensions};
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::num::NonZeroU32;
@@ -17,6 +18,7 @@ Examples:
   toris-asset-doctor                    Scan the current folder.
   toris-asset-doctor ./assets           Scan an asset folder.
   toris-asset-doctor scan ./assets --json
+  toris-asset-doctor scan ./assets --summary
   toris-asset-doctor scan ./assets --require-assets --json
   toris-asset-doctor scan ./assets --html > asset-report.html
   toris-asset-doctor scan ./assets --jpeg --json
@@ -32,6 +34,7 @@ Examples:
 Options:
   --json             Print one versioned JSON report instead of text.
   --html             Print one offline HTML report instead of text (not with --json).
+  --summary          Print compact finding counts by severity/code (not with --json or --html).
   --jpeg             Add .jpg/.jpeg encoded frame metadata (opt-in).
   --webp             Add static .webp encoded metadata (opt-in).
   --require-assets   Warn when a completed scan has no image metadata records.
@@ -77,6 +80,7 @@ enum Format {
     Text,
     Json,
     Html,
+    Summary,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -213,6 +217,20 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
                     format = Format::Html;
                     continue;
                 }
+                Some("--summary") if format == Format::Text => {
+                    format = Format::Summary;
+                    continue;
+                }
+                Some("--summary") if matches!(format, Format::Json | Format::Html) => {
+                    return Err(usage_error(
+                        "Choose only one of --summary, --json or --html.",
+                    ));
+                }
+                Some("--json" | "--html") if format == Format::Summary => {
+                    return Err(usage_error(
+                        "Choose only one of --summary, --json or --html.",
+                    ));
+                }
                 Some("--html") if format == Format::Json => {
                     return Err(usage_error("Choose either --json or --html, not both."));
                 }
@@ -296,6 +314,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
                 Some(
                     "--json"
                     | "--html"
+                    | "--summary"
                     | "--jpeg"
                     | "--webp"
                     | "--require-assets"
@@ -524,6 +543,71 @@ fn write_human(out: &mut impl Write, report: &ScanReport) -> io::Result<()> {
     )
 }
 
+// Retain only counts per severity and code, never a path or message.
+// Count records rather than unique paths; order matches the HTML breakdown.
+fn write_summary(out: &mut impl Write, report: &ScanReport) -> io::Result<()> {
+    let scope = report.scope();
+    writeln!(out, "Toris Asset Doctor | local {scope} preflight summary")?;
+    writeln!(
+        out,
+        "Checked {} directory entries; {} {scope} metadata record(s).",
+        report.entries_seen,
+        report.assets.len()
+    )?;
+    if report.complete {
+        writeln!(out, "Status: complete.")?;
+    } else {
+        writeln!(
+            out,
+            "Status: incomplete (observed subset only; not exhaustive)."
+        )?;
+    }
+    let errors = report
+        .issues
+        .iter()
+        .filter(|i| i.severity == Severity::Error)
+        .count();
+    let warnings = report.issues.len() - errors;
+    writeln!(
+        out,
+        "{errors} error(s), {warnings} warning(s) (finding records, not unique files)."
+    )?;
+    for (severity, label) in [(Severity::Error, "Errors"), (Severity::Warning, "Warnings")] {
+        let mut counts = BTreeMap::<&'static str, usize>::new();
+        for issue in report
+            .issues
+            .iter()
+            .filter(|issue| issue.severity == severity)
+        {
+            *counts.entry(issue.code).or_insert(0) += 1;
+        }
+        if counts.is_empty() {
+            continue;
+        }
+        let mut counts: Vec<_> = counts.into_iter().collect();
+        counts.sort_unstable_by(|(a_code, a_count), (b_code, b_count)| {
+            b_count.cmp(a_count).then_with(|| a_code.cmp(b_code))
+        });
+        writeln!(out, "{label} by code:")?;
+        for (code, count) in counts {
+            writeln!(out, "  {}: {count}", terminal_text(code))?;
+        }
+    }
+    if report.complete && report.assets.is_empty() {
+        writeln!(out, "No {scope} metadata records found.")?;
+    } else if report.complete && report.issues.is_empty() {
+        writeln!(out, "No findings in the metadata and policy checks.")?;
+    }
+    writeln!(
+        out,
+        "Details omitted; rerun without --summary for paths and messages."
+    )?;
+    writeln!(
+        out,
+        "Read-only check; no files changed. This is not a full image decoder."
+    )
+}
+
 fn failed_report(message: String, flags: ScanFlags) -> ScanReport {
     ScanReport {
         include_jpeg: flags.jpeg,
@@ -553,7 +637,7 @@ fn scan_and_report(
     };
     let mut report = match result {
         Ok(report) => report,
-        Err(message) if format == Format::Text => {
+        Err(message) if matches!(format, Format::Text | Format::Summary) => {
             writeln!(err, "toris-asset-doctor: {}", terminal_text(&message))?;
             return Ok(2);
         }
@@ -589,6 +673,7 @@ fn scan_and_report(
     };
     match format {
         Format::Text => write_human(out, &report)?,
+        Format::Summary => write_summary(out, &report)?,
         Format::Json => write_json(out, &report)?,
         Format::Html => {
             crate::report_html::write_html(out, &report, limits, budgets, flags.require_assets)?
@@ -735,6 +820,46 @@ mod tests {
         assert!(matches!(parsed(&["--version"]), Ok(Command::Version)));
         assert!(
             matches!(parsed(&["--", "--json"]), Ok(Command::Scan { root, format:Format::Text, .. }) if root==PathBuf::from("--json"))
+        );
+    }
+
+    #[test]
+    fn compact_summary_counts_severity_and_code_without_paths_or_messages() {
+        let report = ScanReport {
+            include_jpeg: true,
+            include_webp: true,
+            assets: Vec::new(),
+            issues: vec![
+                Issue::warning("Z_CODE", "private-a.png", "message-a"),
+                Issue::error("Z_CODE", "private-b.png", "message-b"),
+                Issue::warning("A_CODE", "", "message-c"),
+                Issue::warning("M_CODE", "private-a.png", "message-d"),
+                Issue::warning("M_CODE", "private-a.png", "message-e"),
+                Issue::error("A_CODE", "", "message-f"),
+                Issue::error("A_CODE", "private-c.png", "message-g"),
+            ],
+            complete: false,
+            entries_seen: 9,
+        };
+        let mut output = Vec::new();
+        write_summary(&mut output, &report).unwrap();
+        assert_eq!(
+            String::from_utf8(output).unwrap(),
+            concat!(
+                "Toris Asset Doctor | local PNG/JPEG/WebP preflight summary\n",
+                "Checked 9 directory entries; 0 PNG/JPEG/WebP metadata record(s).\n",
+                "Status: incomplete (observed subset only; not exhaustive).\n",
+                "3 error(s), 4 warning(s) (finding records, not unique files).\n",
+                "Errors by code:\n",
+                "  A_CODE: 2\n",
+                "  Z_CODE: 1\n",
+                "Warnings by code:\n",
+                "  M_CODE: 2\n",
+                "  A_CODE: 1\n",
+                "  Z_CODE: 1\n",
+                "Details omitted; rerun without --summary for paths and messages.\n",
+                "Read-only check; no files changed. This is not a full image decoder.\n",
+            )
         );
     }
 

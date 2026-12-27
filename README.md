@@ -76,6 +76,7 @@ The optional `--jpeg` flag adds JPEG frame-header metadata and encoded dimension
 
 ```sh
 toris-asset-doctor scan "My Game/Assets" --json
+toris-asset-doctor scan "My Game/Assets" --summary
 toris-asset-doctor scan "My Game/Assets" --require-assets --json
 toris-asset-doctor scan "My Game/Assets" --jpeg --max-total-file-bytes 52428800 --json
 toris-asset-doctor scan "My Game/Assets" --webp --jpeg --json
@@ -88,7 +89,7 @@ toris-asset-doctor scan "My Game/Icons" --min-edge-pixels 128
 toris-asset-doctor --help
 ```
 
-The normal output is for people; for the default PNG-only scan, `--json` produces a machine-readable report (schema version 1) containing the scan's completeness flag, entry count, asset inventory and findings. Redirect it to a report file only if you choose to do so.
+The normal output is for people; for the default PNG-only scan, `--json` produces a machine-readable report (schema version 1) containing the scan's completeness flag, entry count, asset inventory and findings. Redirect it to a report file only if you choose to do so. For compact CI logs, use `--summary` instead of the default detailed text. It reports the selected formats, scanned entry and metadata record counts, completeness, and finding counts grouped by severity and code (highest count first, then code). Findings are records, not unique files. Paths and messages are omitted; rerun without `--summary` for details. An incomplete scan summarizes only the observed subset and still exits 2. Fatal root errors use the same diagnostic as detailed text. Choose one of `--summary`, `--json`, or `--html`; they cannot be combined.
 
 | Exit code | Meaning |
 | --- | --- |
