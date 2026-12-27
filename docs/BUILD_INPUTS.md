@@ -11,6 +11,10 @@ names when encountered during recursion; see the
 
 ## Gate each input root
 
+For GitHub Actions, the [source-based preflight action](GITHUB_ACTION.md)
+provides a reusable one-root gate with optional JSON or HTML report output.
+Invoke it separately for each actual build input directory.
+
 Install Asset Doctor from source as described in the [quick start](../README.md).
 For a build input folder that must contain PNG metadata, the CLI alone can
 enforce a nonempty inventory:

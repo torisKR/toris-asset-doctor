@@ -1,0 +1,117 @@
+# Gate app and game assets in GitHub Actions
+
+Use the composite action in `.github/actions/preflight` when your project
+already builds on GitHub Actions. It compiles Asset Doctor from the selected
+source revision, then scans one input directory in your checked-out project.
+It requires Bash (Git Bash on Windows), Rust 1.85 or newer and a native linker;
+there are no extra Rust dependencies or prebuilt binaries to download. The
+caller must check out its own code and prepare Rust before using the action.
+
+## Example workflow step
+
+Replace `<commit-containing-the-action>` with the full Git commit SHA of a
+reviewed Asset Doctor revision that contains the action. This is a source
+integration, not a published tag or package. Change `root` and the limits for
+your actual build inputs. The checkout reference below matches the pinned
+checkout used in Asset Doctor's own CI.
+
+```yaml
+permissions:
+  contents: read
+jobs:
+  assets:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.85.0 --profile minimal --no-self-update
+      - id: artwork
+        uses: torisKR/toris-asset-doctor/.github/actions/preflight@<commit-containing-the-action>
+        env:
+          RUSTUP_TOOLCHAIN: '1.85.0'
+        with:
+          root: My Game/Assets
+          report-format: json
+          scan-options: |
+            --jpeg
+            --webp
+            --max-edge-pixels
+            2048
+      - name: Locate the report, including on a failed gate
+        if: always() && steps.artwork.outputs.report-path != ''
+        shell: bash
+        env:
+          REPORT_PATH: ${{ steps.artwork.outputs.report-path }}
+        run: printf 'Asset report: %s\n' "$REPORT_PATH"
+```
+
+This example fails the job for any findings or incomplete scan, but the last
+step can still locate a produced report after the gate fails. If you need the
+report after the job ends, add your own pinned artifact-upload step using the
+same condition and `steps.artwork.outputs.report-path`. No files are uploaded
+by the Asset Doctor action itself.
+
+## Inputs and results
+
+| Input | Default | Meaning |
+| --- | --- | --- |
+| `root` | Required | One directory path relative to `GITHUB_WORKSPACE`, or a native absolute path (including on Windows). Spaces and leading dashes are literal. |
+| `report-format` | `summary` | `summary` for compact CI logs; `json` for versioned data; `html` for an offline report. |
+| `require-assets` | `true` | `true` requires at least one successfully inspected image in the selected format(s); explicitly choose `false` for intentionally empty input roots or when using `--min-assets`. |
+| `scan-options` | Empty | Additional scanner arguments, one per line; blank lines are ignored. Use separate lines for a flag and its value. |
+
+Additional options use the scanner's existing validation and defaults. They
+are literal arguments, not shell expressions. Do not quote individual lines,
+join flags and values on one line, include a path or `--`, or repeat the action's
+`report-format`/`require-assets` options. For thresholds and other opt-in
+checks, see the [budget guide](BUDGETS.md).
+For example, to require twelve successfully inspected texture records and
+review non-power-of-two encoded dimensions, use this action input block:
+
+```yaml
+with:
+  root: My Game/Textures
+  require-assets: 'false'
+  scan-options: |
+    --min-assets
+    12
+    --power-of-two
+```
+
+`--min-assets` and `--require-assets` are mutually exclusive. The action
+provides `--require-assets` by default, so explicitly set `require-assets:
+'false'` with `--min-assets`; otherwise the scanner rejects usage with exit 2.
+`--min-assets` still cannot exceed the effective `--max-entries`.
+
+The action exposes two step outputs:
+
+- `exit-code`: `0` (complete, no findings), `1` (complete with findings), or
+  `2` (incomplete or failed). Both `1` and `2` fail the action. An input or
+  build failure also returns `2`. Unexpected runner failures may occur before
+  outputs can be written; these do not indicate a clean scan.
+- `report-path`: an absolute path to the nonempty report, if the scanner
+  produced one. A fatal input/build error or a fatal summary-mode scan may not
+  produce a report. JSON and HTML reports are saved without dumping their
+  contents into the build log. A summary report is also shown in the build log.
+  The path is local to the current runner job.
+
+Run another action step for each required input root, with a different step
+ID. By default, subsequent steps will not run after a failing gate; use the
+[build-input guidance](BUILD_INPUTS.md) if you need to scan multiple roots
+and preserve all individual results even when one fails.
+
+## Scope
+
+The action builds into a fresh directory under the runner's temporary
+location and saves the report there. It selects the native Rust host target,
+independent of an app-specific cross-compilation target configured in the
+caller workspace. Cargo home settings and compiler environment variables
+(such as `RUSTFLAGS`) still apply; use settings compatible with a native
+build. Keep the runner temporary location outside the checked-out
+caller workspace and every scanned asset tree, especially on self-hosted runners. The scanner is still
+read-only, offline and header-based, with the same format, path, limits and
+policy semantics as the CLI. This action does not modify assets, fetch images,
+validate decoded pixels, change workflows or permissions, or certify an app
+or game for release. The Rust toolchain and checkout steps may use the network;
+the action's Cargo build uses `--locked --offline`.
