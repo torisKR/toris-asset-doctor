@@ -69,6 +69,12 @@ unlisted optional rules are off. Formats remain in the report summary.
 The panel does not include the root or raw command line, and an incomplete
 scan shows these as settings, not proof that each check ran. Whole-inventory
 byte, encoded-pixel and required-asset findings still require completion.
+When the total-file-byte rule is enabled, the settings panel also shows
+the actual observed file-byte total beside its configured maximum, even
+when this rule is not exceeded. It sums file lengths for each successfully
+inventoried selected path, not unique disk storage or installed size.
+Incomplete reports show an observed subtotal with no final total-budget
+result, even if that subtotal already exceeds the maximum.
 When the total-pixel rule is enabled, the settings panel also shows the
 actual observed encoded-pixel total beside its configured maximum, even
 when this rule is not exceeded. It sums each successfully inventoried

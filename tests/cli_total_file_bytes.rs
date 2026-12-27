@@ -13,6 +13,7 @@ static NEXT: AtomicUsize = AtomicUsize::new(0);
 const BIN: &str = env!("CARGO_BIN_EXE_toris-asset-doctor");
 const GEM: &[u8] = include_bytes!("../examples/demo/clean/gem.png");
 const PHOTO: &[u8] = include_bytes!("fixtures/jpeg/orientation-6.jpg");
+const WEBP: &[u8] = include_bytes!("fixtures/webp/aligned.webp");
 
 struct Fixture(PathBuf);
 impl Fixture {
@@ -56,18 +57,44 @@ impl Drop for Fixture {
     }
 }
 
+fn without_observed_summary(html: &str, total: u128, maximum: u64, complete: bool) -> String {
+    let (label, result) = if !complete {
+        (
+            "subtotal",
+            "Observed subset only — scan incomplete; no final total-budget result.",
+        )
+    } else if total > u128::from(maximum) {
+        ("total", "Above the configured maximum for this rule.")
+    } else if total == u128::from(maximum) {
+        (
+            "total",
+            "At the configured maximum (equality allowed for this rule).",
+        )
+    } else {
+        ("total", "Below the configured maximum for this rule.")
+    };
+    let paragraph = format!(
+        r#"<p class="hint" id="total-file-bytes-summary"><strong>Observed file-byte {label}:</strong> <code class="number observed-total-file-bytes">{total}</code> bytes. <strong>Configured maximum:</strong> <code class="number configured-total-file-bytes">{maximum}</code> bytes. {result} Sum of file lengths for each successfully inventoried selected path, not unique disk storage or installed size.</p>"#
+    );
+    assert_eq!(html.matches(r#"id="total-file-bytes-summary""#).count(), 1);
+    assert_eq!(html.matches(&paragraph).count(), 1, "{html}");
+    html.replacen(&paragraph, "", 1)
+}
+
 #[test]
 fn selected_inventory_total_is_strict_and_counts_each_path_including_exact_copies() {
     let f = Fixture::new();
     f.put("assets/first.png", GEM);
     f.put("assets/second.png", GEM);
     f.put("assets/photo.JPG", PHOTO);
+    f.put("assets/sprite.WEBP", WEBP);
     f.put("assets/notes.txt", &[0; 4096]);
     f.put("assets/build/excluded.png", GEM);
     let files = [
         ("assets/first.png", GEM),
         ("assets/second.png", GEM),
         ("assets/photo.JPG", PHOTO),
+        ("assets/sprite.WEBP", WEBP),
     ];
     let stamps: Vec<_> = files
         .iter()
@@ -77,6 +104,12 @@ fn selected_inventory_total_is_strict_and_counts_each_path_including_exact_copie
     for (scope, label, total) in [
         (&[][..], "PNG", png_total),
         (&["--jpeg"][..], "PNG/JPEG", png_total + PHOTO.len()),
+        (&["--webp"][..], "PNG/WebP", png_total + WEBP.len()),
+        (
+            &["--jpeg", "--webp"][..],
+            "PNG/JPEG/WebP",
+            png_total + PHOTO.len() + WEBP.len(),
+        ),
     ] {
         for fmt in [&[][..], &["--json"][..], &["--html"][..]] {
             let base: Vec<_> = ["assets"]
@@ -94,9 +127,10 @@ fn selected_inventory_total_is_strict_and_counts_each_path_including_exact_copie
                     .collect();
                 let chosen = f.report(&args, 0);
                 if fmt == ["--html"] {
+                    assert!(!normal.contains(r#"id="total-file-bytes-summary""#));
                     policy_settings::assert_only_setting_added(
                         &normal,
-                        &chosen,
+                        &without_observed_summary(&chosen, total as u128, budget as u64, true),
                         "--max-total-file-bytes",
                         &value,
                     );
@@ -112,6 +146,7 @@ fn selected_inventory_total_is_strict_and_counts_each_path_including_exact_copie
                 .collect();
             let output = f.report(&args, 1);
             if fmt == ["--html"] {
+                let _ = without_observed_summary(&output, total as u128, (total - 1) as u64, true);
                 // One original root finding and one separately labelled
                 // summary count of one, not two finding records.
                 assert_eq!(
@@ -199,6 +234,54 @@ fn exclusion_and_incomplete_precedence_do_not_count_uninventoried_assets() {
     );
     assert!(mixed.contains("JPEG_HEADER_INVALID"));
     assert!(mixed.contains("ASSET_TOTAL_FILE_BYTES_LARGE"));
+}
+
+#[test]
+fn html_observed_bytes_are_scoped_even_when_empty_or_incomplete() {
+    let f = Fixture::new();
+    fs::create_dir(f.0.join("empty")).unwrap();
+    f.put("bad/bad.webp", b"ordinary text");
+    f.put("mixed/gem.png", GEM);
+    f.put("mixed/bad.jpg", b"not a photo");
+    f.put("partial/a.png", GEM);
+    f.put("partial/z-child/b.png", GEM);
+    let equality = GEM.len().to_string();
+    for (root, extra, code, total, budget, complete) in [
+        ("empty", &[][..], 0, 0, "1", true),
+        ("bad", &[][..], 1, 0, "1", true),
+        ("mixed", &[][..], 1, GEM.len(), equality.as_str(), true),
+        (
+            "partial",
+            &["--max-entries", "2"][..],
+            2,
+            GEM.len(),
+            "1",
+            false,
+        ),
+        ("partial", &["--max-entries", "1"][..], 2, 0, "1", false),
+        ("missing", &[][..], 2, 0, "1", false),
+    ] {
+        // A non-aggregate setting also exercises panel-preserving exact
+        // comparisons, including incomplete and malformed inventories.
+        let args: Vec<_> = [root, "--html", "--jpeg", "--webp", "--max-depth", "1"]
+            .into_iter()
+            .chain(extra.iter().copied())
+            .collect();
+        let prior = f.report(&args, code);
+        assert!(!prior.contains(r#"id="total-file-bytes-summary""#));
+        let selected: Vec<_> = args
+            .into_iter()
+            .chain(["--max-total-file-bytes", budget])
+            .collect();
+        let chosen = f.report(&selected, code);
+        assert!(!chosen.contains("ASSET_TOTAL_FILE_BYTES_LARGE"));
+        policy_settings::assert_only_setting_added(
+            &prior,
+            &without_observed_summary(&chosen, total as u128, budget.parse().unwrap(), complete),
+            "--max-total-file-bytes",
+            budget,
+        );
+    }
 }
 
 #[test]
