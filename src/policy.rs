@@ -14,7 +14,23 @@ pub struct DimensionMultiple {
     pub height: NonZeroU32,
 }
 
-/// Project-specific advisory thresholds and optional dimension alignment,
+/// Desired ratio of encoded width to encoded height; terms need not be reduced.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AspectRatio {
+    pub width: NonZeroU32,
+    pub height: NonZeroU32,
+}
+
+impl AspectRatio {
+    fn matches(self, width: u32, height: u32) -> bool {
+        // Compare cross-products exactly. Each operand is at most u32::MAX;
+        // widening to u128 before multiplication cannot overflow.
+        u128::from(width) * u128::from(self.height.get())
+            == u128::from(height) * u128::from(self.width.get())
+    }
+}
+
+/// Project-specific advisory thresholds, dimension alignment and aspect ratio,
 /// separate from the scan traversal caps. Pixel area is opt-in and always
 /// describes encoded dimensions, not memory.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -24,6 +40,7 @@ pub struct Budgets {
     pub max_image_pixels: Option<u64>,
     pub max_total_file_bytes: Option<u64>,
     pub dimension_multiple: Option<DimensionMultiple>,
+    pub aspect_ratio: Option<AspectRatio>,
 }
 
 impl Default for Budgets {
@@ -34,6 +51,7 @@ impl Default for Budgets {
             max_image_pixels: None,
             max_total_file_bytes: None,
             dimension_multiple: None,
+            aspect_ratio: None,
         }
     }
 }
@@ -142,6 +160,22 @@ pub fn evaluate(assets: &[Asset], budgets: &Budgets) -> Vec<Issue> {
                 ));
             }
         }
+        if let Some(ratio) = budgets.aspect_ratio {
+            if !ratio.matches(asset.width, asset.height) {
+                issues.push(Issue::warning(
+                    match asset.format {
+                        ImageFormat::Png => "PNG_ASPECT_RATIO_MISMATCH",
+                        ImageFormat::Jpeg => "JPEG_ASPECT_RATIO_MISMATCH",
+                        ImageFormat::Webp => "WEBP_ASPECT_RATIO_MISMATCH",
+                    },
+                    &asset.path,
+                    format!(
+                        "{format} has {} x {} px encoded dimensions, which do not match the requested {}:{} aspect ratio.",
+                        asset.width, asset.height, ratio.width, ratio.height
+                    ),
+                ));
+            }
+        }
         names.push((
             asset.format,
             asset.path.to_ascii_lowercase(),
@@ -198,6 +232,21 @@ mod tests {
             height,
             bytes,
         }
+    }
+
+    #[test]
+    fn aspect_ratio_exact_cross_products_and_unreduced_terms() {
+        let ratio = |width, height| AspectRatio {
+            width: NonZeroU32::new(width).unwrap(),
+            height: NonZeroU32::new(height).unwrap(),
+        };
+        assert!(ratio(32, 18).matches(16, 9));
+        assert!(ratio(32, 18).matches(1280, 720));
+        assert!(!ratio(16, 9).matches(32, 9));
+        assert!(!ratio(16, 9).matches(9, 16));
+        assert!(ratio(u32::MAX, u32::MAX - 1).matches(u32::MAX, u32::MAX - 1));
+        assert!(!ratio(u32::MAX, u32::MAX - 1).matches(u32::MAX - 1, u32::MAX - 2));
+        assert!(ratio(u32::MAX, u32::MAX).matches(1, 1));
     }
 
     #[test]

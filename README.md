@@ -81,6 +81,7 @@ toris-asset-doctor scan "My Game/Assets" --jpeg --max-total-file-bytes 52428800 
 toris-asset-doctor scan "My Game/Assets" --webp --jpeg --json
 toris-asset-doctor scan "My Game/Assets" --max-entries 5000 --max-depth 16
 toris-asset-doctor scan "My Game/Sprite Sheets" --dimension-multiple 16x8
+toris-asset-doctor scan "My Game/Backgrounds" --aspect-ratio 16:9 --webp
 toris-asset-doctor --help
 ```
 

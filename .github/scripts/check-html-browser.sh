@@ -50,3 +50,4 @@ fi
 
 "$python" -B tests/html_webp.py --chromium-executable "$browser"
 "$python" -B tests/html_finding_codes.py --chromium-executable "$browser"
+"$python" -B tests/html_aspect_ratio.py --chromium-executable "$browser"
