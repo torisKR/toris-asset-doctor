@@ -651,6 +651,26 @@ fn rankings(out: &mut impl Write, report: &ScanReport) -> io::Result<()> {
                 )?,
             }
             write!(out, "</p>")?;
+            // Keep the primary rank and its order unchanged. The other
+            // exact metric helps review the source asset without looking
+            // it up again in the path-ordered inventory.
+            match metric {
+                RankMetric::Bytes => {
+                    let pixels = RankMetric::Pixels.value(asset);
+                    write!(
+                        out,
+                        r#"<p class="hint rank-context">Encoded dimensions: <span class="number">{} × {} px ({pixels} {})</span></p>"#,
+                        asset.width,
+                        asset.height,
+                        if pixels == 1 { "pixel" } else { "pixels" }
+                    )?;
+                }
+                RankMetric::Pixels => write!(
+                    out,
+                    r#"<p class="hint rank-context">File size: <span class="number">{} bytes</span></p>"#,
+                    asset.bytes
+                )?,
+            }
             if report.explicit_formats() {
                 write!(
                     out,

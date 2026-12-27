@@ -524,6 +524,7 @@ fn rankings_are_bounded_metric_specific_and_preserve_observed_inventory() {
     }
     let small = f.html(&["scan", "assets", "--html"], 1);
     assert!(!small.contains(r#"class="rank-details""#));
+    assert!(!small.contains(r#"class="hint rank-context""#));
     for &file in &files[5..] {
         put_file(file);
     }
@@ -570,6 +571,33 @@ fn rankings_are_bounded_metric_specific_and_preserve_observed_inventory() {
     );
     assert!(pixels.contains("4611686014132420609 pixels (2147483647 × 2147483647 px)"));
     assert!(bytes.contains("1000 bytes"));
+    // Both lists show their other metadata value without changing order.
+    let contexts = |list: &str| -> Vec<String> {
+        list.split(r#"<p class="hint rank-context">"#)
+            .skip(1)
+            .map(|rest| rest.split_once("</p>").unwrap().0.to_owned())
+            .collect()
+    };
+    assert_eq!(
+        contexts(bytes),
+        [
+            r#"Encoded dimensions: <span class="number">4 × 4 px (16 pixels)</span>"#,
+            r#"Encoded dimensions: <span class="number">2 × 3 px (6 pixels)</span>"#,
+            r#"Encoded dimensions: <span class="number">3 × 2 px (6 pixels)</span>"#,
+            r#"Encoded dimensions: <span class="number">1 × 1 px (1 pixel)</span>"#,
+            r#"Encoded dimensions: <span class="number">1000 × 1000 px (1000000 pixels)</span>"#,
+        ]
+    );
+    assert_eq!(
+        contexts(pixels),
+        [
+            r#"File size: <span class="number">33 bytes</span>"#,
+            r#"File size: <span class="number">50 bytes</span>"#,
+            r#"File size: <span class="number">1000 bytes</span>"#,
+            r#"File size: <span class="number">33 bytes</span>"#,
+            r#"File size: <span class="number">100 bytes</span>"#,
+        ]
+    );
     assert!(result.contains("PNG inventory (7)"));
     // Full inventory stays path sorted, regardless of rank order.
     let table = result.split_once("<tbody>").unwrap().1;
@@ -593,7 +621,7 @@ fn rankings_are_bounded_metric_specific_and_preserve_observed_inventory() {
         .split_once("</ol>")
         .unwrap()
         .0;
-    assert!(mixed_bytes.contains(r#"16507 bytes</p><span class="badge format">JPEG</span><code class="path" dir="ltr">photo.jpg</code>"#));
+    assert!(mixed_bytes.contains(r#"16507 bytes</p><p class="hint rank-context">Encoded dimensions: <span class="number">1200 × 800 px (960000 pixels)</span></p><span class="badge format">JPEG</span><code class="path" dir="ltr">photo.jpg</code>"#));
     assert!(mixed.contains("PNG/JPEG inventory (8)"));
     assert!(mixed.contains("960000 pixels (1200 × 800 px)"));
     let child = root.join("z-child");

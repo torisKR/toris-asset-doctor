@@ -151,16 +151,24 @@ def assert_rankings(page, report):
     assets = report["assets"]
     expect(details).to_have_count(int(len(assets) > 5))
     if len(assets) <= 5:
+        expect(page.locator(".rank-context")).to_have_count(0)
         return
     expect(details.locator("summary")).to_have_text("Largest metadata records (top 5 per metric)")
     hint = details.locator(".rank-hint").text_content()
     assert "Ties use relative path order" in hint
     assert "not decoded memory" in hint
     assert ("Observed subset only" in hint) == (not report["complete"])
-    for title, sort_key, label in (
-        ("largest-files-title", lambda a: a["bytes"], lambda a: f'{a["bytes"]} bytes'),
+    def encoded_dimensions(a):
+        pixels = a["width"] * a["height"]
+        unit = "pixel" if pixels == 1 else "pixels"
+        return f'{a["width"]} × {a["height"]} px ({pixels} {unit})'
+
+    for title, sort_key, label, context_label, context_value in (
+        ("largest-files-title", lambda a: a["bytes"], lambda a: f'{a["bytes"]} bytes',
+         "Encoded dimensions:", encoded_dimensions),
         ("largest-areas-title", lambda a: a["width"] * a["height"],
-         lambda a: f'{a["width"] * a["height"]} pixels ({a["width"]} × {a["height"]} px)'),
+         lambda a: f'{a["width"] * a["height"]} pixels ({a["width"]} × {a["height"]} px)',
+         "File size:", lambda a: f'{a["bytes"]} bytes'),
     ):
         # Independent full sort over the actual CLI JSON, rather than replaying
         # the renderer's bounded top-five insertion algorithm.
@@ -170,6 +178,10 @@ def assert_rankings(page, report):
         for row, asset in zip(rows.all(), expected):
             assert row.locator(".path").text_content() == display_path(asset["path"])
             assert row.locator(".rank-value").text_content() == label(asset)
+            context = row.locator(".rank-context")
+            expect(context).to_have_count(1)
+            assert context.text_content() == f"{context_label} {context_value(asset)}"
+            assert context.locator(".number").text_content() == context_value(asset)
             if report["schema_version"] in (3, 4):
                 assert row.locator(".badge.format").text_content() == format_label(asset["format"])
             else:
