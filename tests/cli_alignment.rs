@@ -131,7 +131,23 @@ fn rectangular_alignment_warns_once_per_selected_asset_only_when_enabled() {
         1,
     );
     assert!(html.contains("FINDINGS · review required (exit 1)"));
-    assert_eq!(html.matches("DIMENSION_MISALIGNED").count(), 8);
+    // The additive code summary repeats each distinct code once. Preserve
+    // the exact detail count and verify the independently displayed totals.
+    for code in ["PNG_DIMENSION_MISALIGNED", "JPEG_DIMENSION_MISALIGNED"] {
+        assert_eq!(
+            html.matches(&format!(r#"<code class="issue-code">{code}</code>"#))
+                .count(),
+            4
+        );
+        assert_eq!(
+            html.matches(&format!(
+                r#"<dt><code>{code}</code></dt><dd class="number finding-code-count">4</dd>"#
+            ))
+            .count(),
+            1
+        );
+    }
+    assert_eq!(html.matches("DIMENSION_MISALIGNED").count(), 10);
     assert!(html.contains("width remainder 1 px, height remainder 1 px"));
     for (name, w, h) in fixtures {
         assert_eq!(
