@@ -52,6 +52,7 @@ and path restrictions apply.
 | `WEBP_HEADER_UNSUPPORTED` | Static layout outside the supported subset, animated declaration/frame, trailing data or an unsupported VP8 version. |
 | `WEBP_HEADER_LIMIT` | The per-file chunk cap was reached. The scan is incomplete, exit 2. |
 | `WEBP_DIMENSION_LARGE` | Encoded axis exceeds the selected side budget. |
+| `WEBP_DIMENSION_SMALL` | Encoded axis is below the optional minimum side budget. |
 | `WEBP_FILE_LARGE` | Observed on-disk file length exceeds the selected file-byte budget. |
 | `WEBP_PIXEL_COUNT_LARGE` | Encoded width × height exceeds an optional pixel-count budget. |
 | `WEBP_DIMENSION_MISALIGNED` | Encoded dimensions have a remainder against the optional rectangular alignment rule. |

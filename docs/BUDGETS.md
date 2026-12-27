@@ -5,7 +5,7 @@ The default scan keeps its existing advisory checks:
 
 - An encoded side greater than 4096 pixels.
 - An on-disk file larger than 8 MiB (8388608 bytes).
-- No pixel-count limit.
+- No minimum encoded side or pixel-count limit.
 
 Override either default or opt into a third independent threshold. For
 example, review each image over a 2048-pixel side, 2 MiB on disk, or 1048576
@@ -18,6 +18,7 @@ toris-asset-doctor scan "My Game/Assets" --jpeg --max-edge-pixels 2048 --max-fil
 | Option | Accepted value (inclusive) | What triggers a warning |
 | --- | --- | --- |
 | `--max-edge-pixels N` | 1–4294967295 | Width **or** height greater than N. |
+| `--min-edge-pixels N` | 1–4294967295 | Width **or** height less than N (opt-in). |
 | `--max-file-bytes N` | 1–18446744073709551615 | On-disk bytes greater than N. |
 | `--max-image-pixels N` | 1–18446744073709551615 | Width × height in encoded pixels greater than N. |
 
@@ -35,6 +36,34 @@ codes are reused with the selected threshold in the message.
 text and offline HTML include the same findings. Keep the command's
 chosen flags with exported reports if you need to reproduce or audit a
 scan: the report does not contain a separate budget configuration field.
+
+## Optional minimum encoded side
+
+For a folder with a project-specific minimum icon or texture size, use
+`--min-edge-pixels N` to review images whose encoded width or height is
+strictly less than N. This option is off by default. For example, a
+128 × 256 image passes a minimum of 128, while 128 × 64 and 64 × 64
+each receive one minimum-side warning:
+
+```sh
+toris-asset-doctor scan "My Game/Icons" --min-edge-pixels 128 --webp --require-assets --json
+```
+
+The selected minimum cannot exceed the effective maximum side budget,
+including the default maximum of 4096. If needed, explicitly set a
+larger `--max-edge-pixels`. A reversed range is invalid usage (exit 2
+before scanning, regardless of flag order). Equality at either
+threshold passes that rule. An image can have one side below a valid
+minimum and the other above a valid maximum, in which case both
+findings are kept. Minimum-side warnings use `PNG_DIMENSION_SMALL`,
+`JPEG_DIMENSION_SMALL`, or `WEBP_DIMENSION_SMALL` and apply only to
+successfully inventoried selected metadata.
+
+This is an encoded-dimension review, not pixel-density or upscaling
+quality, visual content, EXIF-oriented display size, icon certification,
+GPU memory or importer compatibility. A partial scan can report small
+observed images, but it remains incomplete (exit 2), and complete-only
+inventory/aggregate rules remain unchanged. JSON schema is unchanged.
 
 ## Optional complete-inventory file-byte budget
 
