@@ -28,6 +28,7 @@ Examples:
   toris-asset-doctor scan ./sprites --dimension-multiple 16x8
   toris-asset-doctor scan ./backgrounds --aspect-ratio 16:9
   toris-asset-doctor scan ./tiles --exact-dimensions 64x32
+  toris-asset-doctor scan ./textures --power-of-two
   toris-asset-doctor scan ./assets --jpeg --max-total-file-bytes 52428800
   toris-asset-doctor scan ./textures --webp --max-total-image-pixels 104857600
 
@@ -49,6 +50,7 @@ Options:
   --dimension-multiple WxH Review encoded dimensions not divisible by W and H (opt-in).
   --aspect-ratio W:H Review encoded width:height ratios different from W:H (opt-in).
   --exact-dimensions WxH Review encoded sizes different from W by H (opt-in).
+  --power-of-two      Review encoded sides that are not powers of two (opt-in).
   -h, --help         Show this help.
   -V, --version      Show the version.
   --                 Treat the following argument as a literal path.
@@ -196,6 +198,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
     let mut dimension_multiple = None;
     let mut aspect_ratio = None;
     let mut exact_dimensions = None;
+    let mut power_of_two = false;
     let mut seen_entries = false;
     let mut seen_depth = false;
     let mut literal = false;
@@ -311,6 +314,10 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
                     exact_dimensions = Some(exact_dimensions_value(args.next())?);
                     continue;
                 }
+                Some("--power-of-two") if !power_of_two => {
+                    power_of_two = true;
+                    continue;
+                }
                 Some(
                     "--json"
                     | "--html"
@@ -328,7 +335,8 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
                     | "--max-total-image-pixels"
                     | "--dimension-multiple"
                     | "--aspect-ratio"
-                    | "--exact-dimensions",
+                    | "--exact-dimensions"
+                    | "--power-of-two",
                 ) => {
                     return Err(usage_error("Duplicate option."));
                 }
@@ -374,6 +382,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
             dimension_multiple,
             aspect_ratio,
             exact_dimensions,
+            power_of_two,
         },
         flags,
     })

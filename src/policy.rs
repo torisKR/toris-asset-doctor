@@ -51,6 +51,7 @@ pub struct Budgets {
     pub dimension_multiple: Option<DimensionMultiple>,
     pub aspect_ratio: Option<AspectRatio>,
     pub exact_dimensions: Option<ExactDimensions>,
+    pub power_of_two: bool,
 }
 
 impl Default for Budgets {
@@ -65,6 +66,7 @@ impl Default for Budgets {
             dimension_multiple: None,
             aspect_ratio: None,
             exact_dimensions: None,
+            power_of_two: false,
         }
     }
 }
@@ -255,6 +257,22 @@ pub fn evaluate(assets: &[Asset], budgets: &Budgets) -> Vec<Issue> {
                 ));
             }
         }
+        if budgets.power_of_two
+            && (!asset.width.is_power_of_two() || !asset.height.is_power_of_two())
+        {
+            issues.push(Issue::warning(
+                match asset.format {
+                    ImageFormat::Png => "PNG_DIMENSION_NOT_POWER_OF_TWO",
+                    ImageFormat::Jpeg => "JPEG_DIMENSION_NOT_POWER_OF_TWO",
+                    ImageFormat::Webp => "WEBP_DIMENSION_NOT_POWER_OF_TWO",
+                },
+                &asset.path,
+                format!(
+                    "{format} has {} x {} px encoded dimensions. Review the project requirement for both sides to be powers of two.",
+                    asset.width, asset.height
+                ),
+            ));
+        }
         names.push((
             asset.format,
             asset.path.to_ascii_lowercase(),
@@ -311,6 +329,48 @@ mod tests {
             height,
             bytes,
         }
+    }
+
+    #[test]
+    fn power_of_two_checks_both_axes_once_and_handles_full_u32() {
+        let budgets = Budgets {
+            max_edge_pixels: u32::MAX,
+            power_of_two: true,
+            ..Budgets::default()
+        };
+        let cases = [
+            ("one.png", 1, 1),
+            ("rectangle.png", 2, 1 << 31),
+            ("width.png", 3, 2),
+            ("height.png", 4, 5),
+            ("both.png", u32::MAX, 7),
+        ];
+        let assets: Vec<_> = cases
+            .iter()
+            .map(|&(path, w, h)| asset(path, w, h, 64))
+            .collect();
+        let observed = evaluate(&assets, &budgets);
+        assert_eq!(
+            observed
+                .iter()
+                .map(|i| (i.path.as_str(), i.code))
+                .collect::<Vec<_>>(),
+            [
+                ("both.png", "PNG_DIMENSION_NOT_POWER_OF_TWO"),
+                ("height.png", "PNG_DIMENSION_NOT_POWER_OF_TWO"),
+                ("width.png", "PNG_DIMENSION_NOT_POWER_OF_TWO"),
+            ]
+        );
+        assert_eq!(observed[0].severity, Severity::Warning);
+        assert!(observed[0].message.contains("4294967295 x 7 px"));
+        assert!(evaluate(
+            &assets,
+            &Budgets {
+                power_of_two: false,
+                ..budgets
+            }
+        )
+        .is_empty());
     }
 
     #[test]
