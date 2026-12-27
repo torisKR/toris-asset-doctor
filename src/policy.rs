@@ -49,10 +49,13 @@ pub struct Budgets {
     pub max_total_file_bytes: Option<u64>,
     pub max_total_image_pixels: Option<u64>,
     pub min_assets: Option<usize>,
+    pub max_assets: Option<usize>,
+    pub required_format: Option<ImageFormat>,
     pub dimension_multiple: Option<DimensionMultiple>,
     pub aspect_ratio: Option<AspectRatio>,
     pub exact_dimensions: Option<ExactDimensions>,
     pub power_of_two: bool,
+    pub lowercase_paths: bool,
 }
 
 impl Default for Budgets {
@@ -65,10 +68,13 @@ impl Default for Budgets {
             max_total_file_bytes: None,
             max_total_image_pixels: None,
             min_assets: None,
+            max_assets: None,
+            required_format: None,
             dimension_multiple: None,
             aspect_ratio: None,
             exact_dimensions: None,
             power_of_two: false,
+            lowercase_paths: false,
         }
     }
 }
@@ -144,6 +150,41 @@ pub fn evaluate_min_assets(report: &ScanReport, budgets: &Budgets) -> Option<Iss
         "ASSET_INVENTORY_SMALL",
         "",
         format!("Inventoried {count} {scope} metadata record(s), below the project minimum of {minimum}. Check the asset folder and selected formats; review any header or path findings."),
+    ))
+}
+
+/// A maximum inventory count uses the same complete-only scope as the
+/// minimum: one successful selected metadata record per path.
+pub fn evaluate_max_assets(report: &ScanReport, budgets: &Budgets) -> Option<Issue> {
+    let maximum = budgets.max_assets?;
+    let count = report.assets.len();
+    if !report.complete || count <= maximum {
+        return None;
+    }
+    let scope = report.scope();
+    Some(Issue::warning(
+        "ASSET_INVENTORY_LARGE",
+        "",
+        format!("Inventoried {count} {scope} metadata record(s), above the project maximum of {maximum}. Review the selected asset folder for unexpected extra records."),
+    ))
+}
+
+/// A selected format's absence can be established only for a completed scan.
+/// Count successful metadata records, not extensions or full decoded images.
+pub fn evaluate_required_format(report: &ScanReport, budgets: &Budgets) -> Option<Issue> {
+    let required = budgets.required_format?;
+    if !report.complete
+        || !report.selected_formats().contains(&required)
+        || report.assets.iter().any(|asset| asset.format == required)
+    {
+        return None;
+    }
+    let label = required.label();
+    let scope = report.scope();
+    Some(Issue::warning(
+        "ASSET_REQUIRED_FORMAT_MISSING",
+        "",
+        format!("No {label} metadata records were read successfully in the completed {scope} inventory; the project requires at least one. Check the asset folder and review any header or path findings."),
     ))
 }
 
@@ -291,6 +332,19 @@ pub fn evaluate(assets: &[Asset], budgets: &Budgets) -> Vec<Issue> {
                 ),
             ));
         }
+        // Only inspect the already inventoried relative path. This is a
+        // project convention, not Unicode normalization or a rename operation.
+        if budgets.lowercase_paths && asset.path.bytes().any(|b| b.is_ascii_uppercase()) {
+            issues.push(Issue::warning(
+                match asset.format {
+                    ImageFormat::Png => "PNG_PATH_ASCII_UPPERCASE",
+                    ImageFormat::Jpeg => "JPEG_PATH_ASCII_UPPERCASE",
+                    ImageFormat::Webp => "WEBP_PATH_ASCII_UPPERCASE",
+                },
+                &asset.path,
+                format!("Relative {format} path contains uppercase ASCII letters (A-Z). Review your project's lowercase naming convention."),
+            ));
+        }
         names.push((
             asset.format,
             asset.path.to_ascii_lowercase(),
@@ -347,6 +401,39 @@ mod tests {
             height,
             bytes,
         }
+    }
+
+    #[test]
+    fn lowercase_path_convention_is_ascii_only_and_distinct_from_case_collision() {
+        let budgets = Budgets {
+            lowercase_paths: true,
+            ..Budgets::default()
+        };
+        let assets = [
+            asset("folder/item.png", 16, 32, 64),
+            asset("Folder/item.PNG", 16, 32, 64),
+            asset("Icon.png", 16, 32, 64),
+            asset("Ω/Ж.png", 16, 32, 64),
+        ];
+        let issues = evaluate(&assets, &budgets);
+        let pairs: Vec<_> = issues.iter().map(|i| (i.path.as_str(), i.code)).collect();
+        assert_eq!(
+            pairs,
+            [
+                ("Folder/item.PNG", "PNG_PATH_ASCII_UPPERCASE"),
+                ("Folder/item.PNG", "PNG_PATH_CASE_COLLISION"),
+                ("Icon.png", "PNG_PATH_ASCII_UPPERCASE"),
+                ("folder/item.png", "PNG_PATH_CASE_COLLISION"),
+            ]
+        );
+        let old = evaluate(&assets, &Budgets::default());
+        assert_eq!(
+            old,
+            issues
+                .into_iter()
+                .filter(|i| i.code != "PNG_PATH_ASCII_UPPERCASE")
+                .collect::<Vec<_>>()
+        );
     }
 
     #[test]
@@ -503,6 +590,75 @@ mod tests {
         assert!(evaluate_min_assets(&report, &budgets).is_none());
         report.assets.clear();
         assert!(evaluate_min_assets(&report, &Budgets::default()).is_none());
+    }
+
+    #[test]
+    fn maximum_inventory_counts_paths_only_when_complete_strictly_above() {
+        let budgets = Budgets {
+            max_assets: Some(2),
+            ..Budgets::default()
+        };
+        let mut report = ScanReport {
+            include_jpeg: true,
+            include_webp: true,
+            ..ScanReport::default()
+        };
+        assert!(evaluate_max_assets(&report, &budgets).is_none());
+        report.assets.push(asset("a.png", 16, 32, 64));
+        assert!(evaluate_max_assets(&report, &budgets).is_none());
+        report.assets.push(asset("b.png", 16, 32, 64));
+        assert!(evaluate_max_assets(&report, &budgets).is_none());
+        report.assets.push(asset("c.png", 16, 32, 64));
+        let issue = evaluate_max_assets(&report, &budgets).unwrap();
+        assert_eq!(
+            (issue.code, issue.path.as_str(), issue.severity),
+            ("ASSET_INVENTORY_LARGE", "", Severity::Warning)
+        );
+        assert!(issue.message.contains(
+            "Inventoried 3 PNG/JPEG/WebP metadata record(s), above the project maximum of 2."
+        ));
+        assert!(evaluate_max_assets(&report, &Budgets::default()).is_none());
+        report.complete = false;
+        assert!(evaluate_max_assets(&report, &budgets).is_none());
+    }
+
+    #[test]
+    fn required_format_needs_one_selected_metadata_record_and_completed_scan() {
+        for required in [ImageFormat::Png, ImageFormat::Jpeg, ImageFormat::Webp] {
+            let budgets = Budgets {
+                required_format: Some(required),
+                ..Budgets::default()
+            };
+            let mut report = ScanReport {
+                include_jpeg: true,
+                include_webp: true,
+                ..ScanReport::default()
+            };
+            let mut other = asset("other.png", 16, 32, 64);
+            if required == ImageFormat::Png {
+                other.format = ImageFormat::Jpeg;
+            }
+            report.assets.push(other);
+            let issue = evaluate_required_format(&report, &budgets).unwrap();
+            assert_eq!(
+                (issue.code, issue.path.as_str(), issue.severity),
+                ("ASSET_REQUIRED_FORMAT_MISSING", "", Severity::Warning)
+            );
+            assert!(issue.message.contains(required.label()));
+            assert!(evaluate_required_format(&report, &Budgets::default()).is_none());
+            report.complete = false;
+            assert!(evaluate_required_format(&report, &budgets).is_none());
+            report.complete = true;
+            let mut matching = asset("required", 16, 32, 64);
+            matching.format = required;
+            report.assets.push(matching);
+            assert!(evaluate_required_format(&report, &budgets).is_none());
+        }
+        let budgets = Budgets {
+            required_format: Some(ImageFormat::Jpeg),
+            ..Budgets::default()
+        };
+        assert!(evaluate_required_format(&ScanReport::default(), &budgets).is_none());
     }
 
     #[test]

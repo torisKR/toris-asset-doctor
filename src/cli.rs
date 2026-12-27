@@ -1,5 +1,5 @@
 //! Offline terminal interface. Parsing is independent of filesystem access.
-use crate::model::{Issue, Limits, ScanReport, Severity, MAX_DEPTH, MAX_ENTRIES};
+use crate::model::{ImageFormat, Issue, Limits, ScanReport, Severity, MAX_DEPTH, MAX_ENTRIES};
 use crate::policy::{AspectRatio, Budgets, DimensionMultiple, ExactDimensions};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -19,8 +19,11 @@ Examples:
   toris-asset-doctor ./assets           Scan an asset folder.
   toris-asset-doctor scan ./assets --json
   toris-asset-doctor scan ./assets --summary
+  toris-asset-doctor scan ./sprites --dimensions
   toris-asset-doctor scan ./assets --require-assets --json
+  toris-asset-doctor scan ./textures --webp --require-format webp --json
   toris-asset-doctor scan ./assets --min-assets 12 --json
+  toris-asset-doctor scan ./assets --min-assets 12 --max-assets 12 --json
   toris-asset-doctor scan ./assets --html > asset-report.html
   toris-asset-doctor scan ./assets --jpeg --json
   toris-asset-doctor scan ./assets --webp --json
@@ -30,17 +33,22 @@ Examples:
   toris-asset-doctor scan ./backgrounds --aspect-ratio 16:9
   toris-asset-doctor scan ./tiles --exact-dimensions 64x32
   toris-asset-doctor scan ./textures --power-of-two
+  toris-asset-doctor scan ./textures --lowercase-paths
   toris-asset-doctor scan ./assets --jpeg --max-total-file-bytes 52428800
   toris-asset-doctor scan ./textures --webp --max-total-image-pixels 104857600
 
 Options:
   --json             Print one versioned JSON report instead of text.
   --html             Print one offline HTML report instead of text (not with --json).
-  --summary          Print compact finding counts by severity/code (not with --json or --html).
+  --summary          Print compact finding counts by severity/code.
+  --dimensions       Print counts grouped by encoded width, height and format.
+                     Choose one of --json, --html, --summary or --dimensions.
   --jpeg             Add .jpg/.jpeg encoded frame metadata (opt-in).
   --webp             Add static .webp encoded metadata (opt-in).
   --require-assets   Warn when a completed scan has no image metadata records.
+  --require-format F Warn when a completed scan has no metadata records of F (png, jpeg or webp).
   --min-assets N     Warn when a completed inventory has fewer than N records (1..20000, opt-in).
+  --max-assets N     Warn when a completed inventory has more than N records (1..20000, opt-in).
   --max-entries N    Stop after at most N directory entries (1..20000, default 20000).
   --max-depth N      Limit directory recursion (1..32, default 32).
   --max-edge-pixels N  Review sides over N pixels (default 4096).
@@ -53,6 +61,7 @@ Options:
   --aspect-ratio W:H Review encoded width:height ratios different from W:H (opt-in).
   --exact-dimensions WxH Review encoded sizes different from W by H (opt-in).
   --power-of-two      Review encoded sides that are not powers of two (opt-in).
+  --lowercase-paths   Review ASCII uppercase letters in relative asset paths (opt-in).
   -h, --help         Show this help.
   -V, --version      Show the version.
   --                 Treat the following argument as a literal path.
@@ -67,6 +76,9 @@ Exact dimensions use two positive decimal u32 values separated by lowercase x.
 Aspect ratios use two positive decimal u32 values separated by a colon.
 The minimum edge cannot exceed the effective maximum edge (default 4096).
 --min-assets cannot exceed --max-entries or be combined with --require-assets.
+--max-assets cannot exceed --max-entries; --min-assets cannot exceed --max-assets.
+--require-format accepts one exact lowercase value. jpeg and webp require
+--jpeg and --webp respectively; it does not select additional formats.
 
 ROOT defaults to the current folder. Use ./scan or -- scan for a folder named
 scan, or ./--name for a folder whose name begins with '-'.
@@ -86,6 +98,7 @@ enum Format {
     Json,
     Html,
     Summary,
+    Dimensions,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -132,6 +145,17 @@ fn budget_value(value: Option<OsString>, flag: &str, maximum: u64) -> Result<u64
         .and_then(|s| s.parse::<u64>().ok())
         .filter(|n| (1..=maximum).contains(n))
         .ok_or_else(error)
+}
+
+fn required_format_value(value: Option<OsString>) -> Result<ImageFormat, String> {
+    match value.as_deref().and_then(|value| value.to_str()) {
+        Some("png") => Ok(ImageFormat::Png),
+        Some("jpeg") => Ok(ImageFormat::Jpeg),
+        Some("webp") => Ok(ImageFormat::Webp),
+        _ => Err(usage_error(
+            "--require-format needs exactly one of png, jpeg or webp.",
+        )),
+    }
 }
 
 fn positive_pair(value: Option<OsString>, separator: char) -> Option<(NonZeroU32, NonZeroU32)> {
@@ -199,10 +223,13 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
     let mut total_file_budget = None;
     let mut total_pixel_budget = None;
     let mut min_assets = None;
+    let mut max_assets = None;
+    let mut required_format = None;
     let mut dimension_multiple = None;
     let mut aspect_ratio = None;
     let mut exact_dimensions = None;
     let mut power_of_two = false;
+    let mut lowercase_paths = false;
     let mut seen_entries = false;
     let mut seen_depth = false;
     let mut literal = false;
@@ -223,6 +250,20 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
                 Some("--html") if format == Format::Text => {
                     format = Format::Html;
                     continue;
+                }
+                Some("--dimensions") if format == Format::Text => {
+                    format = Format::Dimensions;
+                    continue;
+                }
+                Some("--dimensions") if format != Format::Dimensions => {
+                    return Err(usage_error(
+                        "Choose only one of --dimensions, --summary, --json or --html.",
+                    ));
+                }
+                Some("--summary" | "--json" | "--html") if format == Format::Dimensions => {
+                    return Err(usage_error(
+                        "Choose only one of --dimensions, --summary, --json or --html.",
+                    ));
                 }
                 Some("--summary") if format == Format::Text => {
                     format = Format::Summary;
@@ -254,6 +295,14 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
                 }
                 Some("--min-assets") if min_assets.is_none() => {
                     min_assets = Some(limit_value(args.next(), "--min-assets", MAX_ENTRIES)?);
+                    continue;
+                }
+                Some("--max-assets") if max_assets.is_none() => {
+                    max_assets = Some(limit_value(args.next(), "--max-assets", MAX_ENTRIES)?);
+                    continue;
+                }
+                Some("--require-format") if required_format.is_none() => {
+                    required_format = Some(required_format_value(args.next())?);
                     continue;
                 }
                 Some("--require-assets") if !flags.require_assets => {
@@ -326,14 +375,21 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
                     power_of_two = true;
                     continue;
                 }
+                Some("--lowercase-paths") if !lowercase_paths => {
+                    lowercase_paths = true;
+                    continue;
+                }
                 Some(
                     "--json"
                     | "--html"
                     | "--summary"
+                    | "--dimensions"
                     | "--jpeg"
                     | "--webp"
                     | "--require-assets"
+                    | "--require-format"
                     | "--min-assets"
+                    | "--max-assets"
                     | "--max-entries"
                     | "--max-depth"
                     | "--max-edge-pixels"
@@ -345,7 +401,8 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
                     | "--dimension-multiple"
                     | "--aspect-ratio"
                     | "--exact-dimensions"
-                    | "--power-of-two",
+                    | "--power-of-two"
+                    | "--lowercase-paths",
                 ) => {
                     return Err(usage_error("Duplicate option."));
                 }
@@ -381,6 +438,30 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
             )));
         }
     }
+    if let Some(maximum) = max_assets {
+        if maximum > limits.max_entries {
+            return Err(usage_error(format!(
+                "--max-assets ({maximum}) cannot exceed the effective --max-entries ({}).",
+                limits.max_entries
+            )));
+        }
+        if let Some(minimum) = min_assets {
+            if minimum > maximum {
+                return Err(usage_error(format!(
+                    "--min-assets ({minimum}) cannot exceed --max-assets ({maximum})."
+                )));
+            }
+        }
+    }
+    match required_format {
+        Some(ImageFormat::Jpeg) if !flags.jpeg => {
+            return Err(usage_error("--require-format jpeg needs --jpeg; the requirement does not select additional formats."));
+        }
+        Some(ImageFormat::Webp) if !flags.webp => {
+            return Err(usage_error("--require-format webp needs --webp; the requirement does not select additional formats."));
+        }
+        _ => (),
+    }
     let defaults = Budgets::default();
     let max_edge_pixels = edge_budget.unwrap_or(defaults.max_edge_pixels);
     if let Some(minimum) = min_edge_budget {
@@ -402,10 +483,13 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
             max_total_file_bytes: total_file_budget,
             max_total_image_pixels: total_pixel_budget,
             min_assets,
+            max_assets,
+            required_format,
             dimension_multiple,
             aspect_ratio,
             exact_dimensions,
             power_of_two,
+            lowercase_paths,
         },
         flags,
     })
@@ -669,7 +753,7 @@ fn scan_and_report(
     };
     let mut report = match result {
         Ok(report) => report,
-        Err(message) if matches!(format, Format::Text | Format::Summary) => {
+        Err(message) if matches!(format, Format::Text | Format::Summary | Format::Dimensions) => {
             writeln!(err, "toris-asset-doctor: {}", terminal_text(&message))?;
             return Ok(2);
         }
@@ -685,6 +769,12 @@ fn scan_and_report(
         report.issues.push(issue);
     }
     if let Some(issue) = crate::policy::evaluate_min_assets(&report, budgets) {
+        report.issues.push(issue);
+    }
+    if let Some(issue) = crate::policy::evaluate_max_assets(&report, budgets) {
+        report.issues.push(issue);
+    }
+    if let Some(issue) = crate::policy::evaluate_required_format(&report, budgets) {
         report.issues.push(issue);
     }
     // Only a completed scan can establish that its selected inventory is
@@ -709,6 +799,7 @@ fn scan_and_report(
     match format {
         Format::Text => write_human(out, &report)?,
         Format::Summary => write_summary(out, &report)?,
+        Format::Dimensions => crate::report_dimensions::write_dimensions(out, &report)?,
         Format::Json => write_json(out, &report)?,
         Format::Html => {
             crate::report_html::write_html(out, &report, limits, budgets, flags.require_assets)?

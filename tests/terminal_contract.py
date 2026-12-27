@@ -109,6 +109,21 @@ def per_image_findings(assets):
     return findings
 
 
+def power_of_two_findings(assets):
+    # Independent division oracle, not the Rust bitwise implementation.
+    def power_of_two(side):
+        while side > 1 and side % 2 == 0:
+            side //= 2
+        return side == 1
+
+    return [
+        (asset["path"], f"{asset.get('format', 'png').upper()}_DIMENSION_NOT_POWER_OF_TWO",
+         "warning")
+        for asset in assets
+        if not power_of_two(asset["width"]) or not power_of_two(asset["height"])
+    ]
+
+
 def totals(assets, adjustment):
     return [
         "--max-total-file-bytes", str(sum(a["bytes"] for a in assets) + adjustment),
@@ -191,6 +206,46 @@ def check_terminal(detailed, summary, report, scope):
         assert issue["message"] not in summary.decode("utf-8")
 
 
+def check_dimensions(dimensions, report, selected, scope):
+    # Each JSON asset was already independently checked against the catalog
+    # oracle; derive exact grouped rows without relying on scanner order.
+    assets = report["assets"]
+    labels = {"png": "PNG", "jpeg": "JPEG", "webp": "WebP"}
+    groups = Counter((a.get("format", "png"), a["width"], a["height"]) for a in assets)
+    format_counts = Counter(a.get("format", "png") for a in assets)
+    rows = [
+        f"Toris Asset Doctor | local {scope} dimensions inventory",
+        f"Checked {report['entries_seen']} directory entries; {len(assets)} {scope} metadata record(s).",
+        ("Status: complete." if report["complete"] else
+         "Status: incomplete (observed subset only; not exhaustive)."),
+        "Metadata records by selected format:",
+    ]
+    rows.extend(f"  {labels[fmt]}: {format_counts[fmt]}" for fmt in selected)
+    rows.append(f"Encoded dimensions by format ({len(groups)} group(s); counts):")
+    for (fmt, width, height), count in sorted(
+        groups.items(), key=lambda item: (-item[1], selected.index(item[0][0]),
+                                         item[0][1], item[0][2])
+    ):
+        rows.append(f"  {labels[fmt]} {width}x{height}: {count}")
+    errors = sum(i["severity"] == "error" for i in report["issues"])
+    warnings = sum(i["severity"] == "warning" for i in report["issues"])
+    rows.append(f"{errors} error(s), {warnings} warning(s) (finding records, not unique files).")
+    if "jpeg" in selected:
+        rows.append("JPEG dimensions are encoded frame dimensions; EXIF orientation is not applied.")
+    if "webp" in selected:
+        rows.append("WebP dimensions are encoded static dimensions; animation is not inventoried and EXIF orientation is not applied.")
+    rows.extend([
+        "Paths omitted; rerun without --dimensions for detailed findings, or with --json instead for per-file dimensions.",
+        "Read-only check; no files changed. This is not a full image decoder.",
+    ])
+    text = dimensions.decode("utf-8", "strict")
+    assert text.splitlines() == rows, (text, rows)
+    for record in assets:
+        assert record["path"] not in text
+    for issue in report["issues"]:
+        assert issue["message"] not in text
+
+
 def main():
     target = Path(os.environ.get("CARGO_TARGET_DIR", REPO / "target"))
     default = target / "release" / ("toris-asset-doctor.exe" if os.name == "nt" else "toris-asset-doctor")
@@ -229,26 +284,73 @@ def main():
                 ("empty", require, [], 0, True, [("", "ASSET_INVENTORY_EMPTY", "warning")]),
                 ("optional", require, optional, 2, True,
                  [] if optional else [("", "ASSET_INVENTORY_EMPTY", "warning")]),
+                ("catalog", ["--power-of-two"], full, 11, True,
+                 power_of_two_findings(full)),
+                ("catalog", ["--min-assets", str(len(full))], full, 11, True, []),
+                ("catalog", ["--min-assets", str(len(full)+1)], full, 11, True,
+                 [("", "ASSET_INVENTORY_SMALL", "warning")]),
+                ("catalog", BUDGETS + ["--power-of-two", "--min-assets", str(len(full)+1)]
+                 + totals(full, -1), full, 11, True,
+                 per_image_findings(full) + power_of_two_findings(full) + root_findings
+                 + [("", "ASSET_INVENTORY_SMALL", "warning")]),
+                ("catalog", BUDGETS + ["--power-of-two", "--min-assets", "8", "--max-entries", "8"]
+                 + totals(direct, -1), direct, 8, False,
+                 per_image_findings(direct) + power_of_two_findings(direct)
+                 + [("z-later", "SCAN_ENTRY_LIMIT", "error")]),
+                ("empty", ["--power-of-two", "--min-assets", "1"], [], 0, True,
+                 [("", "ASSET_INVENTORY_SMALL", "warning")]),
+                ("catalog", require + ["--max-assets", str(len(full))], full, 11, True, []),
+                ("catalog", require + ["--max-assets", str(len(full)-1)], full, 11, True,
+                 [("", "ASSET_INVENTORY_LARGE", "warning")]),
+                ("catalog", ["--min-assets", str(len(full)), "--max-assets", str(len(full))],
+                 full, 11, True, []),
+                ("catalog", BUDGETS + ["--power-of-two", "--min-assets", "1",
+                                       "--max-assets", str(len(full)-1)] + totals(full, -1),
+                 full, 11, True, per_image_findings(full) + power_of_two_findings(full)
+                 + root_findings + [("", "ASSET_INVENTORY_LARGE", "warning")]),
+                ("catalog", BUDGETS + ["--power-of-two", "--min-assets", "1",
+                                       "--max-assets", "1", "--max-entries", "8"] + totals(direct, -1),
+                 direct, 8, False, per_image_findings(direct) + power_of_two_findings(direct)
+                 + [("z-later", "SCAN_ENTRY_LIMIT", "error")]),
+                ("empty", ["--max-assets", "1"], [], 0, True, []),
+                ("empty", require + ["--max-assets", "1"], [], 0, True,
+                 [("", "ASSET_INVENTORY_EMPTY", "warning")]),
             ]
+            # Each selected format must be represented by metadata independently
+            # of the total count, even in a mixed inventory. Incomplete scans
+            # cannot establish absence of any required format.
+            for required in selected:
+                requirement = ["--require-format", required]
+                missing_format = [("", "ASSET_REQUIRED_FORMAT_MISSING", "warning")]
+                cases.extend([
+                    ("catalog", requirement, full, 11, True, []),
+                    ("empty", requirement, [], 0, True, missing_format),
+                    ("catalog", requirement + ["--max-entries", "1"], [], 1,
+                     False, [(".", "SCAN_ENTRY_LIMIT", "error")]),
+                ])
+            cases.append(("optional", ["--require-format", "png"], optional, 2,
+                          True, [("", "ASSET_REQUIRED_FORMAT_MISSING", "warning")]))
             # Every case's independent inventory/finding oracle determines exit,
-            # then the three actual output modes must agree with those facts.
+            # then all four terminal/JSON output modes must agree with those facts.
             for root, options, wanted, entries, complete, findings in cases:
                 exit_code = 2 if not complete else int(bool(findings))
                 args = ["scan", root, *selection, *options]
+                modes = ("--json", "", "--summary", "--dimensions")
                 results = [invoke(binary, forward, args, exit_code, mode)
-                           for mode in ("--json", "", "--summary")]
+                           for mode in modes]
                 assert all(not result.stderr for result in results), (args, results)
                 report = decode(results[0].stdout)
                 check_report(report, schema, selected, wanted, entries, complete, findings)
                 check_terminal(results[1].stdout, results[2].stdout, report, scope)
+                check_dimensions(results[3].stdout, report, selected, scope)
                 # The other creation order, bare-root syntax and reordered format
-                # flags must not change any of the three byte-level reports.
-                for mode, result in zip(("--json", "", "--summary"), results):
+                # flags must not change any of the four byte-level reports.
+                for mode, result in zip(modes, results):
                     second = invoke(binary, reverse,
                                     [root, *options, *reversed(selection)], exit_code, mode)
                     assert (second.stdout, second.stderr) == (result.stdout, result.stderr), args
                 groups += 1
-                calls += 6
+                calls += len(modes) * 2
 
             # Invalid roots are intentionally diagnostic-only in the human
             # modes, but still emit an incomplete structured JSON report.
@@ -260,15 +362,16 @@ def main():
                          [("", "SCAN_FAILED", "error")])
             detail = invoke(binary, forward, args, 2, "")
             summary = invoke(binary, forward, args, 2, "--summary")
-            assert not detail.stdout and not summary.stdout
-            assert detail.stderr == summary.stderr
+            dimensions = invoke(binary, forward, args, 2, "--dimensions")
+            assert not detail.stdout and not summary.stdout and not dimensions.stdout
+            assert detail.stderr == summary.stderr == dimensions.stderr
             assert detail.stderr.decode("utf-8").strip() == (
                 f"toris-asset-doctor: {report['issues'][0]['message']}")
             groups += 1
-            calls += 3
+            calls += 4
         assert snapshot(base) == before, "asset trees changed during release CLI reports"
     print(f"PASS: {groups} independent catalog states, {calls} actual release CLI calls; "
-          "all format selections, detailed/summary/JSON agreement, exact budgets, "
+          "all format selections, detailed/summary/dimensions/JSON agreement, exact budgets, "
           "incomplete/empty/fatal exits, deterministic order, no asset writes")
 
 

@@ -77,8 +77,11 @@ The optional `--jpeg` flag adds JPEG frame-header metadata and encoded dimension
 ```sh
 toris-asset-doctor scan "My Game/Assets" --json
 toris-asset-doctor scan "My Game/Assets" --summary
+toris-asset-doctor scan "My Game/Sprites" --dimensions
 toris-asset-doctor scan "My Game/Assets" --require-assets --json
+toris-asset-doctor scan "My Game/Textures" --webp --require-format webp --json
 toris-asset-doctor scan "My Game/Sprites" --min-assets 12 --json
+toris-asset-doctor scan "My Game/Sprites" --min-assets 12 --max-assets 12 --json
 toris-asset-doctor scan "My Game/Assets" --jpeg --max-total-file-bytes 52428800 --json
 toris-asset-doctor scan "My Game/Assets" --webp --jpeg --json
 toris-asset-doctor scan "My Game/Assets" --max-entries 5000 --max-depth 16
@@ -86,12 +89,17 @@ toris-asset-doctor scan "My Game/Sprite Sheets" --dimension-multiple 16x8
 toris-asset-doctor scan "My Game/Backgrounds" --aspect-ratio 16:9 --webp
 toris-asset-doctor scan "My Game/Tiles" --exact-dimensions 64x32 --require-assets
 toris-asset-doctor scan "My Game/Textures" --power-of-two --webp
+toris-asset-doctor scan "My Game/Textures" --lowercase-paths --webp
 toris-asset-doctor scan "My Game/Textures" --max-total-image-pixels 104857600 --webp
 toris-asset-doctor scan "My Game/Icons" --min-edge-pixels 128
 toris-asset-doctor --help
 ```
 
-The normal output is for people; for the default PNG-only scan, `--json` produces a machine-readable report (schema version 1) containing the scan's completeness flag, entry count, asset inventory and findings. Redirect it to a report file only if you choose to do so. For compact CI logs, use `--summary` instead of the default detailed text. It reports the selected formats, scanned entry and metadata record counts, completeness, and finding counts grouped by severity and code (highest count first, then code). Findings are records, not unique files. Paths and messages are omitted; rerun without `--summary` for details. An incomplete scan summarizes only the observed subset and still exits 2. Fatal root errors use the same diagnostic as detailed text. Choose one of `--summary`, `--json`, or `--html`; they cannot be combined.
+Use the optional [lowercase path convention](docs/BUDGETS.md#optional-ascii-lowercase-relative-paths) to review uppercase ASCII letters in successfully inventoried relative asset paths, even when no case collision is present.
+
+The normal output is for people; for the default PNG-only scan, `--json` produces a machine-readable report (schema version 1) containing the scan's completeness flag, entry count, asset inventory and findings. Redirect it to a report file only if you choose to do so. For compact CI logs, use `--summary` instead of the default detailed text. It reports the selected formats, scanned entry and metadata record counts, completeness, and finding counts grouped by severity and code (highest count first, then code). Findings are records, not unique files. Paths and messages are omitted; rerun without `--summary` for details. An incomplete scan summarizes only the observed subset and still exits 2. Fatal root errors use the same diagnostic as detailed text. Choose one of `--summary`, `--dimensions`, `--json`, or `--html`; they cannot be combined.
+
+To spot inconsistent sprite, icon or texture sizes, use `--dimensions`. It reports the number of successfully inventoried images per selected format, then counts grouped by exact encoded width, height and format. Groups are ordered by count (largest first), then PNG, JPEG, WebP, then numeric width and height. Invalid or unsupported metadata is not counted; the finding totals and exit codes remain unchanged. An incomplete scan reports only its observed subset. JPEG and WebP dimensions are encoded, not EXIF-oriented; animated WebP is not counted. Paths are omitted for compactness; rerun without `--dimensions` for findings or with `--json` for individual image dimensions. This is a direct CLI report mode; the example project manifest and composite action still support summary, JSON and HTML reports.
 
 | Exit code | Meaning |
 | --- | --- |
@@ -99,7 +107,9 @@ The normal output is for people; for the default PNG-only scan, `--json` produce
 | 1 | Scan completed with one or more findings. |
 | 2 | Scan incomplete, root could not be read, invalid usage, or report output failure. |
 
-Check the metadata count as well as the exit code: by default, a folder with no successfully read PNG metadata can exit 0. Add `--require-assets` in a required input folder to report `ASSET_INVENTORY_EMPTY` and exit 1 if its completed inventory is empty. With `--jpeg` or `--webp`, at least one successfully read record of any selected format suffices. To check a larger expected minimum inventory rather than just nonemptiness, use `--min-assets N` instead of `--require-assets`; it reports `ASSET_INVENTORY_SMALL` if fewer than N successfully read records are found in a completed scan. See the [minimum inventory guide](docs/BUDGETS.md#optional-minimum-inventory-count). An incomplete scan remains exit 2; existing findings are preserved. When used as a CI step, exit 1 deliberately marks that step unsuccessful. Review the findings against your project's actual needs. Treat exit 2 as incomplete or invalid, not as a clean scan.
+Check the metadata count as well as the exit code: by default, a folder with no successfully read PNG metadata can exit 0. Add `--require-assets` in a required input folder to report `ASSET_INVENTORY_EMPTY` and exit 1 if its completed inventory is empty. With `--jpeg` or `--webp`, at least one successfully read record of any selected format suffices. To check a larger expected minimum inventory rather than just nonemptiness, use `--min-assets N` instead of `--require-assets`; it reports `ASSET_INVENTORY_SMALL` if fewer than N successfully read records are found in a completed scan. See the [minimum inventory guide](docs/BUDGETS.md#optional-minimum-inventory-count). To review unexpected extra inventory records, use `--max-assets N` (or combine with `--min-assets` for an inclusive expected range); a completed inventory above N reports `ASSET_INVENTORY_LARGE`. See the [maximum inventory guide](docs/BUDGETS.md#optional-maximum-inventory-count). An incomplete scan remains exit 2; existing findings are preserved. When used as a CI step, exit 1 deliberately marks that step unsuccessful. Review the findings against your project's actual needs. Treat exit 2 as incomplete or invalid, not as a clean scan.
+
+To require a specific selected format even if other images are present, use `--require-format png`, `--jpeg --require-format jpeg` or `--webp --require-format webp`. A completed inventory with no successful metadata records of that format adds `ASSET_REQUIRED_FORMAT_MISSING`. It accepts one lowercase value and never enables a new format implicitly. See the [selected-format requirement guide](docs/BUDGETS.md#optional-selected-format-requirement).
 
 For GitHub Actions and projects with multiple asset inputs, see the [build-input guide](docs/BUILD_INPUTS.md).
 

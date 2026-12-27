@@ -101,6 +101,75 @@ minimum-count finding, regardless of its observed subtotal. HTML reports
 list the configured minimum beside the usual observed metadata count;
 JSON schema and default reports are unchanged.
 
+## Optional maximum inventory count
+
+For a folder expected to contain no more than a known number of exported
+images, use `--max-assets N`. It can flag a completed inventory with unexpected
+extra files, rather than assuming the export count is correct:
+
+```sh
+toris-asset-doctor scan "My Game/Sprites" --max-assets 12 --webp --json
+toris-asset-doctor scan "My Game/Sprites" --min-assets 12 --max-assets 12 --webp --json
+```
+
+Like `--min-assets`, N is a positive ASCII decimal integer from 1 to 20000
+and cannot exceed the effective `--max-entries` limit. The maximum counts
+successfully inventoried metadata records from all selected image formats
+combined, once for each successful path. Identical contents at different
+paths count separately; this is a count policy, not duplicate detection.
+Unselected formats, skipped entries and malformed headers without metadata
+do not count. A completed inventory strictly above N adds one
+`ASSET_INVENTORY_LARGE` warning at the scan root, including the observed count,
+format scope and configured maximum. Equality or a lower count passes this
+rule; an empty completed inventory passes the upper bound alone.
+
+Both optional bounds may be used together for an inclusive range. The minimum
+cannot exceed the maximum; equal bounds express an exact count without
+asserting which individual assets are present. Alternatively, combine
+`--max-assets` with `--require-assets` for a nonempty inventory capped at N;
+`--min-assets` and `--require-assets` remain mutually exclusive. Invalid,
+repeated or contradictory count limits fail before scanning (exit 2).
+A partial scan still cannot establish the final inventory size, so it exits 2
+and does not emit an upper- or lower-count finding even if its observed
+subtotal already exceeds the maximum. HTML lists the configured upper bound
+in the settings panel. JSON schema, defaults and other findings are unchanged.
+
+## Optional selected-format requirement
+
+A mixed-format folder can pass the ordinary nonempty/count checks even if
+one expected format was never exported. To require at least one successful
+metadata record of a particular selected format:
+
+```sh
+toris-asset-doctor scan "My Game/UI" --require-format png --json
+toris-asset-doctor scan "My Game/Backgrounds" --jpeg --require-format jpeg --json
+toris-asset-doctor scan "My Game/Textures" --webp --require-format webp --json
+```
+
+`--require-format F` accepts exactly one lowercase value: `png`, `jpeg`
+(including both .jpg and .jpeg file extensions) or `webp` (static WebP only).
+PNG is always selected; JPEG and WebP must be selected explicitly with
+`--jpeg` and `--webp` respectively. The requirement never changes the scan
+scope. Repeated, unsupported, missing or unselected values fail before
+scanning (exit 2).
+
+A completed inventory with zero successfully inventoried metadata records of
+the required format adds one `ASSET_REQUIRED_FORMAT_MISSING` root warning
+(exit 1), even if other selected formats have records. A matching successful
+record satisfies this rule regardless of other warnings; malformed headers,
+unsupported animation, skipped entries and unselected data do not count.
+This checks format presence, not image decodability or the presence of a
+specific filename.
+
+The rule can coexist with `--require-assets`, `--min-assets`, `--max-assets`
+and image budgets. For example, an empty inventory with `--require-assets`
+and `--require-format png` reports both distinct requirement warnings.
+The existing conflict between `--min-assets` and `--require-assets` still
+applies. An incomplete scan does not establish absence and remains exit 2
+without a final selected-format finding. HTML lists the effective requirement
+in the settings panel. JSON schema, default output and other checks are
+unchanged.
+
 ## Optional complete-inventory file-byte budget
 
 For a project asset folder, review the sum of on-disk bytes of successfully
@@ -277,6 +346,34 @@ not a claim about GPU or engine compatibility, texture sampling, mipmaps,
 compression, EXIF-oriented dimensions or decoded pixels. The report
 schema is unchanged; partial scans may warn on observed records but
 still exit 2. Complete-only presence and total-budget checks are unchanged.
+
+## Optional ASCII lowercase relative paths
+
+If your project uses a lowercase naming convention for exported textures,
+sprite sheets or icons, opt into `--lowercase-paths` (no value required):
+
+```sh
+toris-asset-doctor scan "My Game/Textures" --lowercase-paths --webp --require-assets --json
+```
+
+Each successfully inventoried selected image whose relative path contains any
+uppercase ASCII letter (A–Z) receives one `PNG_PATH_ASCII_UPPERCASE`,
+`JPEG_PATH_ASCII_UPPERCASE` or `WEBP_PATH_ASCII_UPPERCASE` warning. The
+rule examines the relative directory components, filename and literal
+extension together. For example, `UI/icon.png`, `icon.PNG` and
+`Hero.png` warn, while `ui/icon.png` passes. The supplied scan root's
+own name is not part of the relative path. Unicode letters and other
+characters are left as they are; this is not an ASCII-only path policy,
+Unicode lowercase test, normalization or an engine/platform requirement.
+
+This is independent of the existing case-collision and Windows-name checks.
+A lone uppercase path can warn even when no case collision exists. The tool
+does not rename paths, rewrite project references or inspect extra files;
+review changes carefully in your project. Invalid, skipped and unselected
+entries without metadata are not checked by this opt-in convention.
+An incomplete scan may warn for its observed records while still exiting 2.
+The HTML settings panel lists the enabled flag. JSON schema and default
+reports are unchanged.
 
 These are **review thresholds**, not engine limits, platform certification,
 decoded-pixel or GPU-memory estimates. JPEG dimensions are encoded, not

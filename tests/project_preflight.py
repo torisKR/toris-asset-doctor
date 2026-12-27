@@ -1,0 +1,383 @@
+"""Actual multi-root example CLI checks (no third-party Python packages)."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+
+SOURCE = Path(__file__).resolve().parents[1]
+RUNNER = SOURCE / "examples/ci/preflight_inputs.py"
+TARGET = Path(os.environ.get("CARGO_TARGET_DIR", SOURCE / "target"))
+DOCTOR = (TARGET / "release" / ("toris-asset-doctor.exe" if os.name == "nt" else "toris-asset-doctor")).resolve()
+
+
+def run(cwd, manifest, reports, doctor=DOCTOR):
+    return subprocess.run([sys.executable, str(RUNNER), "--manifest", str(manifest),
+                           "--reports-dir", str(reports), "--doctor", str(doctor)],
+                          cwd=cwd, capture_output=True, check=False, timeout=30)
+
+
+def write_manifest(path, jobs):
+    path.write_text(json.dumps({"schema_version": 1, "roots": jobs}), encoding="utf-8")
+
+
+def job(name, root, fmt="json", required=True, options=()):
+    return {"id": name, "root": str(root), "report_format": fmt,
+            "require_assets": required, "options": list(options)}
+
+
+def direct(cwd, entry):
+    args = [str(DOCTOR), "scan", "--" + entry.get("report_format", "json")]
+    if entry.get("require_assets", True):
+        args.append("--require-assets")
+    args.extend(entry.get("options", []))
+    args.extend(["--", entry["root"]])
+    return subprocess.run(args, cwd=cwd, capture_output=True, check=False, timeout=30)
+
+
+def verify(cwd, jobs, result_dir, proc, expected):
+    assert proc.returncode == max(expected), (proc.returncode, proc.stdout, proc.stderr)
+    assert proc.stdout.decode().splitlines() == [
+        *[f"{entry['id']}: exit {code}" for entry, code in zip(jobs, expected)],
+        f"Overall exit {max(expected)}; see results.json",
+    ]
+    index = json.loads((result_dir / "results.json").read_text(encoding="utf-8"))
+    assert index["schema_version"] == 1 and index["exit_code"] == max(expected)
+    assert len(index["roots"]) == len(jobs)
+    files = {"results.json"}
+    for entry, row, code in zip(jobs, index["roots"], expected):
+        cli = direct(cwd, entry)
+        assert cli.returncode == code, (entry, cli.returncode, cli.stderr)
+        assert row["id"] == entry["id"] and row["root"] == entry["root"]
+        assert row["exit_code"] == code and row["scanner_exit_code"] == code
+        fmt = entry.get("report_format", "json")
+        suffix = "txt" if fmt == "summary" else fmt
+        filename = f"root-{entry['id']}.{suffix}"
+        assert row["report"] == filename and row["report_format"] == fmt
+        assert row["report_bytes"] == len(cli.stdout)
+        assert row["json_matches_status"] is (True if fmt == "json" and cli.stdout else None)
+        assert (result_dir / filename).read_bytes() == cli.stdout, entry
+        files.add(filename)
+    assert {p.name for p in result_dir.iterdir()} == files
+
+
+def snapshot(folder):
+    return {str(p.relative_to(folder)): (p.stat().st_mtime_ns, p.stat().st_mode,
+            hashlib.sha256(p.read_bytes()).hexdigest() if p.is_file() else None)
+            for p in folder.rglob("*")}
+
+
+def actual_cases(base):
+    workspace = base / "App game project"
+    workspace.mkdir()
+    literal = "-Assets $(literal)"
+    shutil.copytree(SOURCE / "examples/demo/clean", workspace / literal)
+    shutil.copytree(SOURCE / "examples/demo/oversized", workspace / "backgrounds")
+    (workspace / "optional empty").mkdir()
+    mixed = workspace / "mixed art"
+    mixed.mkdir()
+    shutil.copyfile(SOURCE / "examples/demo/clean/gem.png", mixed / "sprite.png")
+    shutil.copyfile(SOURCE / "tests/fixtures/jpeg/orientation-6.jpg", mixed / "photo.jpg")
+    shutil.copyfile(SOURCE / "tests/fixtures/webp/aligned.webp", mixed / "atlas.webp")
+    partial_root = workspace / "partial art"
+    (partial_root / "z-child").mkdir(parents=True)
+    for relative in ("a.png", "b.png", "z-child/c.png"):
+        shutil.copyfile(SOURCE / "examples/demo/clean/gem.png", partial_root / relative)
+    naming = workspace / "naming"
+    (naming / "UI").mkdir(parents=True)
+    shutil.copyfile(SOURCE / "examples/demo/clean/gem.png", naming / "UI/item.png")
+    shutil.copyfile(SOURCE / "tests/fixtures/jpeg/orientation-6.jpg", naming / "photo.JPG")
+    shutil.copyfile(SOURCE / "tests/fixtures/webp/aligned.webp", naming / "Atlas.webp")
+    naming_partial = workspace / "naming partial"
+    (naming_partial / "z-child").mkdir(parents=True)
+    for relative in ("A.png", "z-child/B.png"):
+        shutil.copyfile(SOURCE / "examples/demo/clean/gem.png", naming_partial / relative)
+    before = snapshot(workspace)
+    clean = job("tiles", literal, options=("--dimension-multiple", "16x16", "--aspect-ratio", "1:1"))
+    photo = job("photos", mixed, "summary", options=("--jpeg", "--webp", "--max-edge-pixels", "4096"))
+    mixed_json = job("mixed", mixed, options=("--jpeg", "--webp"))
+    empty = job("optional", "optional empty", "html", False)
+    warning = job("big", "backgrounds", "html")
+    required_empty = job("required", "optional empty")
+    incomplete = job("partial", literal, options=("--max-entries", "1"))
+    missing = job("missing", "not here", "summary")
+    invalid_range = job("invalid", literal, options=("--max-depth", "33"))
+    minimum = job("minimum", literal, required=False, options=("--min-assets", "0002", "--power-of-two"))
+    minimum_short = job("minimum-short", literal, required=False, options=("--min-assets", "3"))
+    count_conflict = {"id": "count-conflict", "root": literal, "options": ["--min-assets", "2"]}
+    count_partial = job("count-partial", literal, required=False, options=("--max-entries", "1", "--min-assets", "1"))
+    count_limit_conflict = job("count-limit", literal, required=False, options=("--max-entries", "1", "--min-assets", "2"))
+    count_range = job("count-range", literal, required=False, options=("--min-assets", "20001"))
+    pot = job("pot", "backgrounds", options=("--power-of-two", "--max-edge-pixels", "8192"))
+    mixed_count = job("mixed-count", mixed, required=False, options=("--jpeg", "--webp", "--min-assets", "3"))
+    maximum = job("maximum", literal, options=("--max-assets", "0002"))
+    maximum_over = job("maximum-over", literal, options=("--max-assets", "1"))
+    maximum_mixed = job("maximum-mixed", mixed, options=("--jpeg", "--webp", "--max-assets", "2"))
+    exact_count = job("exact-count", literal, required=False, options=("--min-assets", "2", "--max-assets", "2"))
+    maximum_optional = job("maximum-optional", "optional empty", required=False, options=("--max-assets", "1"))
+    maximum_required_empty = job("maximum-required-empty", "optional empty", options=("--max-assets", "1"))
+    maximum_partial = job("maximum-partial", partial_root, options=("--max-assets", "1", "--max-entries", "3"))
+    maximum_summary = job("maximum-summary", literal, "summary", options=("--max-assets", "1"))
+    maximum_html = job("maximum-html", literal, "html", options=("--max-assets", "1"))
+    reversed_count = job("reversed-count", literal, required=False, options=("--min-assets", "3", "--max-assets", "2"))
+    maximum_limit = job("maximum-limit", literal, options=("--max-entries", "2", "--max-assets", "3"))
+    maximum_range = job("maximum-range", literal, options=("--max-assets", "20001"))
+    both_presence = job("both-presence", literal, options=("--min-assets", "1", "--max-assets", "2"))
+    naming_clean = job("naming-clean", literal, options=("--lowercase-paths",))
+    naming_png = job("naming-png", naming, options=("--lowercase-paths",))
+    naming_all = job("naming-all", naming, options=("--lowercase-paths", "--jpeg", "--webp"))
+    naming_incomplete = job("naming-partial", naming_partial, options=("--lowercase-paths", "--max-entries", "2"))
+    required_png = job("required-png", literal, options=("--require-format", "png"))
+    required_jpeg = job("required-jpeg", mixed, options=("--jpeg", "--require-format", "jpeg"))
+    required_webp = job("required-webp", mixed, options=("--require-format", "webp", "--webp"))
+    format_missing = job("format-missing", literal, options=("--jpeg", "--require-format", "jpeg"))
+    format_summary = job("format-summary", literal, "summary", options=("--webp", "--require-format", "webp"))
+    format_html = job("format-html", literal, "html", options=("--webp", "--require-format", "webp"))
+    format_unselected = job("format-unselected", mixed, options=("--require-format", "jpeg"))
+    format_empty = job("format-empty", "optional empty", required=False, options=("--require-format", "png"))
+    format_both = job("format-both", "optional empty", options=("--require-format", "png"))
+    format_partial = job("format-partial", partial_root, options=("--jpeg", "--require-format", "jpeg", "--max-entries", "3"))
+    format_range = job("format-range", mixed, required=False, options=("--jpeg", "--webp", "--min-assets", "3", "--max-assets", "3", "--require-format", "webp"))
+    format_naming_missing = job("format-naming-missing", naming_partial, options=("--jpeg", "--lowercase-paths", "--require-format", "jpeg"))
+    format_naming_present = job("format-naming-present", naming, options=("--webp", "--lowercase-paths", "--require-format", "webp"))
+    format_naming_partial = job("format-naming-partial", naming_partial, options=("--jpeg", "--lowercase-paths", "--require-format", "jpeg", "--max-entries", "2"))
+    cases = [
+        ([clean, photo, mixed_json, empty], [0, 0, 0, 0]),
+        ([warning, required_empty, clean, photo], [1, 1, 0, 0]),
+        ([incomplete, warning, missing, clean], [2, 1, 2, 0]),
+        ([invalid_range, clean], [2, 0]),
+        ([job("strict-photo", mixed, options=("--jpeg", "--max-edge-pixels", "100")), clean], [1, 0]),
+        ([minimum, mixed_count, clean], [0, 0, 0]),
+        ([minimum_short, pot, minimum], [1, 1, 0]),
+        ([count_conflict, count_partial, count_limit_conflict, count_range, clean], [2, 2, 2, 2, 0]),
+        ([maximum, exact_count, maximum_optional, maximum_required_empty], [0, 0, 0, 1]),
+        ([maximum_over, maximum_mixed, maximum_summary, maximum_html], [1, 1, 1, 1]),
+        ([maximum_partial, reversed_count, maximum_limit, maximum_range, both_presence, clean],
+         [2, 2, 2, 2, 2, 0]),
+        ([naming_clean, naming_png, naming_all, naming_incomplete], [0, 1, 1, 2]),
+        ([required_png, required_jpeg, required_webp, format_range], [0, 0, 0, 0]),
+        ([format_missing, format_summary, format_html, format_empty, format_both], [1, 1, 1, 1, 1]),
+        ([format_partial, format_unselected, required_png], [2, 2, 0]),
+        ([format_naming_missing, format_naming_present, format_naming_partial], [1, 1, 2]),
+    ]
+    roots = 0
+    for i, (jobs, codes) in enumerate(cases):
+        manifest = base / f"manifest-{i}.json"
+        write_manifest(manifest, jobs)
+        result_dir = base / f"reports-{i}"
+        verify(workspace, jobs, result_dir, run(workspace, manifest, result_dir), codes)
+        for name, expected_issue in (("minimum-short", "ASSET_INVENTORY_SMALL"),
+                                     ("pot", "PNG_DIMENSION_NOT_POWER_OF_TWO"),
+                                     ("maximum-over", "ASSET_INVENTORY_LARGE"),
+                                     ("maximum-mixed", "ASSET_INVENTORY_LARGE"),
+                                     ("maximum-required-empty", "ASSET_INVENTORY_EMPTY"),
+                                     ("format-missing", "ASSET_REQUIRED_FORMAT_MISSING"),
+                                     ("format-empty", "ASSET_REQUIRED_FORMAT_MISSING")):
+            path = result_dir / f"root-{name}.json"
+            if path.exists():
+                assert [issue["code"] for issue in json.loads(path.read_text(encoding="utf-8"))["issues"]] == [expected_issue]
+        partial = result_dir / "root-count-partial.json"
+        if partial.exists():
+            report = json.loads(partial.read_text(encoding="utf-8"))
+            assert report["complete"] is False
+            assert "ASSET_INVENTORY_SMALL" not in [issue["code"] for issue in report["issues"]]
+        max_partial = result_dir / "root-maximum-partial.json"
+        if max_partial.exists():
+            report = json.loads(max_partial.read_text(encoding="utf-8"))
+            assert report["complete"] is False and len(report["assets"]) == 2
+            assert [issue["code"] for issue in report["issues"]] == ["SCAN_ENTRY_LIMIT"]
+        for name, codes in (
+            ("naming-png", ["PNG_PATH_ASCII_UPPERCASE"]),
+            ("naming-all", ["PNG_PATH_ASCII_UPPERCASE", "JPEG_PATH_ASCII_UPPERCASE", "WEBP_PATH_ASCII_UPPERCASE"]),
+            ("naming-partial", ["PNG_PATH_ASCII_UPPERCASE", "SCAN_ENTRY_LIMIT"]),
+        ):
+            path = result_dir / f"root-{name}.json"
+            if path.exists():
+                report = json.loads(path.read_text(encoding="utf-8"))
+                assert sorted(issue["code"] for issue in report["issues"]) == sorted(codes)
+                if name == "naming-partial":
+                    assert not report["complete"] and len(report["assets"]) == 1
+        format_partial = result_dir / "root-format-partial.json"
+        if format_partial.exists():
+            report = json.loads(format_partial.read_text(encoding="utf-8"))
+            assert report["complete"] is False and len(report["assets"]) == 2
+            assert [issue["code"] for issue in report["issues"]] == ["SCAN_ENTRY_LIMIT"]
+        both = result_dir / "root-format-both.json"
+        if both.exists():
+            report = json.loads(both.read_text(encoding="utf-8"))
+            assert [issue["code"] for issue in report["issues"]] == [
+                "ASSET_INVENTORY_EMPTY", "ASSET_REQUIRED_FORMAT_MISSING"]
+        for name, codes in (
+            ("format-naming-missing", ["ASSET_REQUIRED_FORMAT_MISSING", "PNG_PATH_ASCII_UPPERCASE", "PNG_PATH_ASCII_UPPERCASE"]),
+            ("format-naming-present", ["PNG_PATH_ASCII_UPPERCASE", "WEBP_PATH_ASCII_UPPERCASE"]),
+            ("format-naming-partial", ["PNG_PATH_ASCII_UPPERCASE", "SCAN_ENTRY_LIMIT"]),
+        ):
+            path = result_dir / f"root-{name}.json"
+            if path.exists():
+                report = json.loads(path.read_text(encoding="utf-8"))
+                assert sorted(issue["code"] for issue in report["issues"]) == sorted(codes)
+                assert report["complete"] == (name != "format-naming-partial")
+        assert snapshot(workspace) == before
+        roots += len(jobs)
+    sample = SOURCE / "examples/ci/preflight-demo.json"
+    sample_jobs = json.loads(sample.read_text())["roots"]
+    sample_reports = base / "sample-reports"
+    verify(SOURCE, sample_jobs, sample_reports, run(SOURCE, sample, sample_reports), [0, 1])
+    roots += len(sample_jobs)
+    return workspace, literal, clean, before, roots
+
+
+def refusals(base, workspace, literal, clean, before):
+    manifest = base / "invalid.json"
+    cases = [
+        {"schema_version": 1, "roots": []},
+        {"schema_version": True, "roots": [clean]},
+        {"schema_version": 1, "roots": [clean, dict(clean, id="TILES")]},
+        {"schema_version": 1, "roots": [dict(clean, id="../elsewhere")]},
+        {"schema_version": 1, "roots": [dict(clean, root="")]},
+        {"schema_version": 1, "roots": [dict(clean, report_format="text")]},
+        {"schema_version": 1, "roots": [dict(clean, report_format="dimensions")]},
+        {"schema_version": 1, "roots": [dict(clean, require_assets="false")]},
+        {"schema_version": 1, "roots": [dict(clean, unknown=True)]},
+        {"schema_version": 1, "roots": [dict(clean, options="--jpeg")]},
+        {"schema_version": 1, "roots": [dict(clean, options=["--json"])]},
+        {"schema_version": 1, "roots": [dict(clean, options=["--dimensions"])]},
+        {"schema_version": 1, "roots": [dict(clean, options=["--require-assets"])]},
+        {"schema_version": 1, "roots": [dict(clean, options=["--help"])]},
+        {"schema_version": 1, "roots": [dict(clean, options=["--version"])]},
+        {"schema_version": 1, "roots": [dict(clean, options=["--", "other"])]},
+        {"schema_version": 1, "roots": [dict(clean, options=["--jpeg", "--jpeg"])]},
+        {"schema_version": 1, "roots": [dict(clean, options=["--max-edge-pixels", "0"])]},
+        {"schema_version": 1, "roots": [dict(clean, options=["--max-entries"])]},
+        {"schema_version": 1, "roots": [dict(clean, options=["--aspect-ratio", "1:0"])]},
+        {"schema_version": 1, "roots": [dict(clean, options=["--dimension-multiple", "1x2x3"])]},
+        {"schema_version": 1, "roots": [dict(clean, options=["--max-edge-pixels", "1; literal"])]},
+        {"schema_version": 1, "roots": [dict(clean, options=["--power-of-two", "--power-of-two"])]},
+        {"schema_version": 1, "roots": [dict(clean, options=["--power-of-two", "true"])]},
+        {"schema_version": 1, "roots": [dict(clean, options=["--min-assets", "0"])]},
+        {"schema_version": 1, "roots": [dict(clean, options=["--max-assets", "0"])]},
+        {"schema_version": 1, "roots": [dict(clean, options=["--max-assets", "+1"])]},
+        {"schema_version": 1, "roots": [dict(clean, options=["--max-assets"])]},
+        {"schema_version": 1, "roots": [dict(clean, options=["--max-assets", "1", "--max-assets", "2"])]},
+        {"schema_version": 1, "roots": [dict(clean, options=["--lowercase-paths", "--lowercase-paths"])]},
+        {"schema_version": 1, "roots": [dict(clean, options=["--lowercase-paths", "true"])]},
+        {"schema_version": 1, "roots": [dict(clean, options=["--require-format"])]},
+        {"schema_version": 1, "roots": [dict(clean, options=["--require-format", "jpg"])]},
+        {"schema_version": 1, "roots": [dict(clean, options=["--require-format", "PNG"])]},
+        {"schema_version": 1, "roots": [dict(clean, options=["--require-format", "png,webp"])]},
+        {"schema_version": 1, "roots": [dict(clean, options=["--require-format", "png", "--require-format", "png"])]},
+        {"schema_version": 1, "roots": [dict(clean, options=["--require-format", "--jpeg"])]},
+    ]
+    for i, value in enumerate(cases):
+        manifest.write_text(json.dumps(value), encoding="utf-8")
+        result = base / f"must-not-exist-{i}"
+        proc = run(workspace, manifest, result)
+        assert proc.returncode == 2 and not result.exists() and not proc.stdout, (value, proc.stderr)
+    manifest.write_text('{"schema_version":1,"schema_version":1,"roots":' + json.dumps([clean]) + "}", encoding="utf-8")
+    assert run(workspace, manifest, base / "duplicate-json").returncode == 2
+    assert not (base / "duplicate-json").exists()
+    write_manifest(manifest, [clean])
+    existing = base / "existing"
+    existing.mkdir()
+    (existing / "keep.txt").write_text("keep", encoding="utf-8")
+    for reports in (existing, workspace / literal / "nested-report", workspace / literal,
+                    workspace / literal.upper() / "nested-report", base / "missing-parent" / "reports"):
+        assert run(workspace, manifest, reports).returncode == 2, reports
+    assert list(existing.iterdir()) == [existing / "keep.txt"]
+    assert (existing / "keep.txt").read_text(encoding="utf-8") == "keep"
+    assert not (workspace / literal / "nested-report").exists()
+    assert not (base / "missing-parent").exists()
+    absent = base / "future-reports"
+    write_manifest(manifest, [job("future", absent / "input")])
+    assert run(workspace, manifest, absent).returncode == 2 and not absent.exists()
+    # Same path under a different case, even if the spelling does not exist on
+    # a case-sensitive filesystem; the overlap policy is deliberately conservative.
+    write_manifest(manifest, [job("case-alias", literal.upper())])
+    assert run(workspace, manifest, workspace / literal / "case-report").returncode == 2
+    assert not (workspace / literal / "case-report").exists()
+    write_manifest(manifest, [clean])
+    no_doctor = base / "no-doctor-reports"
+    assert run(workspace, manifest, no_doctor, doctor=base / "no-such-binary").returncode == 2
+    assert not no_doctor.exists()
+    assert snapshot(workspace) == before
+    symlink_cases = 0
+    link = base / "report-parent-alias"
+    try:
+        link.symlink_to(workspace / literal, target_is_directory=True)
+    except OSError:
+        if os.name != "nt":
+            raise
+        print("Windows directory symlink creation unavailable; alias control not executed.")
+    else:
+        proc = run(workspace, manifest, link / "forbidden-report")
+        assert proc.returncode == 2 and not (workspace / literal / "forbidden-report").exists()
+        symlink_cases = 1
+    assert snapshot(workspace) == before
+    return len(cases) + 9 + symlink_cases
+
+
+def failure_controls(base, workspace):
+    # Deliberate test-only stand-in to exercise report validation/error mapping;
+    # the actual scanner cases above establish real CLI byte parity separately.
+    (workspace / "scan").write_text('''import sys
+root = sys.argv[-1]
+if root == "malformed":
+    print("not json")
+elif root == "inconsistent":
+    print('{"schema_version":1,"complete":false,"assets":[],"issues":[]}')
+elif root == "duplicate-report":
+    print('{"schema_version":1,"schema_version":1,"complete":true,"assets":[],"issues":[]}')
+elif root == "below-minimum":
+    print('{"schema_version":1,"complete":true,"assets":[{}],"issues":[]}')
+elif root == "above-maximum":
+    print('{"schema_version":1,"complete":true,"assets":[{},{}],"issues":[]}')
+elif root == "missing-format":
+    print('{"schema_version":4,"complete":true,"assets":[{"format":"png","path":"a.png","width":2,"height":3,"bytes":64}],"issues":[]}')
+elif root == "empty-png":
+    print('{"schema_version":1,"complete":true,"assets":[],"issues":[]}')
+elif root == "wrong-format-placeholder":
+    print('{"schema_version":3,"complete":true,"assets":[{"format":"jpeg"}],"issues":[]}')
+elif root == "unselected-format":
+    print('{"schema_version":1,"complete":true,"assets":[{"path":"a.png","width":2,"height":3,"bytes":64}],"issues":[]}')
+elif root == "unexpected":
+    print('{"schema_version":1,"complete":true,"assets":[],"issues":[]}')
+    sys.exit(7)
+''', encoding="utf-8")
+    jobs = [job("fake-invalid", "malformed"), job("fake-inconsistent", "inconsistent"),
+            job("fake-duplicate", "duplicate-report", required=False),
+            job("fake-minimum", "below-minimum", required=False, options=("--min-assets", "2")),
+            job("fake-status", "unexpected", required=False), job("fake-empty", "empty", "summary"),
+            job("fake-maximum", "above-maximum", options=("--max-assets", "1")),
+            job("fake-format", "missing-format", options=("--webp", "--require-format", "webp")),
+            job("fake-empty-png", "empty-png", required=False, options=("--require-format", "png")),
+            job("fake-placeholder", "wrong-format-placeholder", options=("--jpeg", "--require-format", "jpeg")),
+            job("fake-unselected", "unselected-format", options=("--require-format", "jpeg"))]
+    manifest = base / "failure-controls.json"
+    write_manifest(manifest, jobs)
+    reports = base / "failure-controls"
+    proc = run(workspace, manifest, reports, doctor=sys.executable)
+    assert proc.returncode == 2, (proc.stdout, proc.stderr)
+    results = json.loads((reports / "results.json").read_text(encoding="utf-8"))["roots"]
+    assert [row["exit_code"] for row in results] == [2, 2, 2, 2, 2, 2, 2] + [2] * 4
+    assert [row["scanner_exit_code"] for row in results] == [0, 0, 0, 0, 7, 0, 0] + [0] * 4
+    assert [row["json_matches_status"] for row in results] == [False, False, False, False, None, None, False] + [False] * 4
+    assert (reports / "root-fake-invalid.json").read_text(encoding="utf-8").strip() == "not json"
+    assert (reports / "root-fake-empty.txt").stat().st_size == 0
+    return len(jobs)
+
+
+def main():
+    with tempfile.TemporaryDirectory(prefix="asset-ci-") as tmp:
+        base = Path(tmp).resolve()
+        workspace, literal, clean, before, roots = actual_cases(base)
+        rejected = refusals(base, workspace, literal, clean, before)
+        controls = failure_controls(base, workspace)
+        print(f"PASS: {roots} actual root reports match release CLI; {rejected} setup refusals; {controls} failure controls")
+
+
+if __name__ == "__main__":
+    main()

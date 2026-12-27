@@ -40,7 +40,7 @@ h2{font-size:1.25rem;line-height:1.35}
 .format-card{padding:10px;border:1px solid var(--line);border-radius:8px;min-width:0;overflow-wrap:anywhere}
 .format-card dt{font-weight:720;color:var(--teal)}
 .format-card dd{font-size:.87rem;color:var(--muted)}
-.format-count,.format-bytes{color:var(--ink);font-weight:700}
+.format-count,.format-bytes,.format-pixels{color:var(--ink);font-weight:700}
 .jump{display:flex;flex-wrap:wrap;gap:7px;margin-top:12px}
 .section-return{padding:12px 14px}
 .jump a,.section-return a{color:var(--teal);font-weight:700;text-decoration:none;border:1px solid var(--line);padding:9px 12px;min-height:44px;display:inline-flex;align-items:center;border-radius:6px}
@@ -268,9 +268,10 @@ fn metric(out: &mut impl Write, class: &str, label: &str, count: usize) -> io::R
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-struct MetadataTotal {
+struct FormatTotal {
     records: usize,
     bytes: u128,
+    pixels: u128,
 }
 
 fn format_index(format: ImageFormat) -> usize {
@@ -281,15 +282,24 @@ fn format_index(format: ImageFormat) -> usize {
     }
 }
 
-fn format_totals(assets: &[Asset]) -> [MetadataTotal; 3] {
-    let mut totals = [MetadataTotal::default(); 3];
+fn format_totals(assets: &[Asset]) -> [FormatTotal; 3] {
+    let mut totals = [FormatTotal::default(); 3];
     for asset in assets {
         let index = format_index(asset.format);
         totals[index].records += 1;
         // A sum of up to MAX_ENTRIES u64 file lengths can exceed u64.
         totals[index].bytes += u128::from(asset.bytes);
+        // A sum of MAX_ENTRIES encoded u32 × u32 areas also fits u128
+        // but can exceed u64. No pixels are decoded or allocated here.
+        totals[index].pixels += u128::from(asset.width) * u128::from(asset.height);
     }
     totals
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+struct MetadataTotal {
+    records: usize,
+    bytes: u128,
 }
 
 const FOLDER_SUMMARY_MIN_RECORDS: usize = 20;
@@ -414,15 +424,16 @@ fn format_summary(out: &mut impl Write, report: &ScanReport) -> io::Result<()> {
         let total = totals[format_index(format)];
         writeln!(
             out,
-            r#"<div class="format-card"><dt>{}</dt><dd>Metadata records: <span class="number format-count">{}</span></dd><dd>File bytes: <span class="number format-bytes">{}</span></dd></div>"#,
+            r#"<div class="format-card"><dt>{}</dt><dd>Metadata records: <span class="number format-count">{}</span></dd><dd>File bytes: <span class="number format-bytes">{}</span></dd><dd>Encoded pixels: <span class="number format-pixels">{}</span></dd></div>"#,
             format.label(),
             total.records,
-            total.bytes
+            total.bytes,
+            total.pixels
         )?;
     }
     write!(
         out,
-        r#"</dl><p class="hint format-hint" id="format-summary-hint">Only records with successfully read headers are counted; malformed or unread headers are excluded. File bytes sum the reported file lengths, not physical disk use or decoded memory."#
+        r#"</dl><p class="hint format-hint" id="format-summary-hint">Only records with successfully read headers are counted; malformed or unread headers are excluded. File bytes sum the reported file lengths, not physical disk use or decoded memory. Encoded pixels sum width × height of those records, not decoded or GPU memory."#
     )?;
     if !report.complete {
         write!(out, " Observed subset only — the scan was incomplete.")?;
@@ -522,6 +533,18 @@ fn configured_settings(
                 " The minimum inventory count also requires a completed scan."
             )?;
         }
+        if budgets.max_assets.is_some() {
+            write!(
+                out,
+                " The maximum inventory count also requires a completed scan."
+            )?;
+        }
+        if budgets.required_format.is_some() {
+            write!(
+                out,
+                " The selected-format requirement also requires a completed scan."
+            )?;
+        }
         if budgets.max_total_image_pixels.is_some() {
             write!(
                 out,
@@ -573,8 +596,17 @@ fn configured_settings(
     if budgets.power_of_two {
         setting(out, "--power-of-two", "Enabled")?;
     }
+    if budgets.lowercase_paths {
+        setting(out, "--lowercase-paths", "Enabled")?;
+    }
     if let Some(value) = budgets.min_assets {
         setting(out, "--min-assets", value)?;
+    }
+    if let Some(value) = budgets.max_assets {
+        setting(out, "--max-assets", value)?;
+    }
+    if let Some(value) = budgets.required_format {
+        setting(out, "--require-format", value.wire())?;
     }
     if require_assets {
         setting(out, "--require-assets", "Enabled")?;
@@ -1247,7 +1279,7 @@ mod tests {
     }
 
     #[test]
-    fn format_totals_keep_exact_counts_and_bytes_beyond_u64() {
+    fn format_totals_keep_exact_counts_bytes_and_pixels_beyond_u64() {
         use crate::model::MAX_ENTRIES;
         let assets: Vec<_> = (0..MAX_ENTRIES)
             .map(|i| Asset {
@@ -1257,26 +1289,34 @@ mod tests {
                     ImageFormat::Jpeg
                 },
                 path: format!("asset-{i:05}"),
-                width: 1,
-                height: 1,
+                width: if i % 2 == 0 { 2_147_483_647 } else { 65_535 },
+                height: if i % 2 == 0 { 2_147_483_646 } else { 65_534 },
                 bytes: u64::MAX - i as u64,
             })
             .collect();
         let count = MAX_ENTRIES / 2;
         let even_sum = count as u128 * (u128::from(u64::MAX) - (count as u128 - 1));
         let expected = [
-            MetadataTotal {
+            FormatTotal {
                 records: count,
                 bytes: even_sum,
+                pixels: count as u128 * 2_147_483_647_u128 * 2_147_483_646_u128,
             },
-            MetadataTotal {
+            FormatTotal {
                 records: count,
                 bytes: even_sum - count as u128,
+                pixels: count as u128 * 65_535_u128 * 65_534_u128,
             },
-            MetadataTotal::default(),
+            FormatTotal::default(),
         ];
         assert_eq!(format_totals(&assets), expected);
-        assert_eq!(format_totals(&[]), [MetadataTotal::default(); 3]);
+        assert!(expected[0].pixels > u128::from(u64::MAX));
+        assert_ne!(expected[0].pixels, expected[1].pixels);
+        assert_eq!(
+            expected.iter().map(|total| total.pixels).sum::<u128>(),
+            observed_total_image_pixels(&assets)
+        );
+        assert_eq!(format_totals(&[]), [FormatTotal::default(); 3]);
         // Check the full decimal representation, not just the accumulator.
         let report = ScanReport {
             include_jpeg: true,
@@ -1292,7 +1332,12 @@ mod tests {
                 r#"class="number format-bytes">{}</span>"#,
                 total.bytes
             )));
+            assert!(html.contains(&format!(
+                r#"class="number format-pixels">{}</span>"#,
+                total.pixels
+            )));
         }
+        assert!(html.contains("not decoded or GPU memory"));
         assert!(html.contains("Observed subset only"));
     }
 
@@ -1322,9 +1367,10 @@ mod tests {
         };
         assert_eq!(
             format_totals(&report.assets)[2],
-            MetadataTotal {
+            FormatTotal {
                 records: 2,
-                bytes: 2 * u128::from(u64::MAX)
+                bytes: 2 * u128::from(u64::MAX),
+                pixels: 2
             }
         );
         let mut out = Vec::new();
@@ -1334,6 +1380,8 @@ mod tests {
         assert!(html.contains("<dt>WebP</dt>"));
         assert!(!html.contains("<dt>JPEG</dt>"));
         assert!(html.contains(r#"class="number format-bytes">36893488147419103230</span>"#));
+        assert!(html.contains(r#"class="number format-pixels">0</span>"#));
+        assert!(html.contains(r#"class="number format-pixels">2</span>"#));
         assert!(html.contains("Observed subset only"));
     }
 

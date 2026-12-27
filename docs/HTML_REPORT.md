@@ -52,14 +52,19 @@ additional command flag, script, or dependency. Print uses the original light
 palette, regardless of the screen appearance, so the report stays suitable for
 paper. Appearance does not change the scan result, findings or exit status.
 
-Under the summary links, **Observed metadata by format** shows the exact count
-and summed file metadata lengths (bytes) for PNG records and, only with
-`--jpeg`, JPEG records; with `--webp`, successfully read static WebP records. Selected formats with no metadata records show zero
-rather than disappearing. Only successfully read headers are included, even
-when there are budget or portability findings; malformed, skipped or unread
-headers are not counted. An incomplete scan totals the observed subset only.
-These are per-record file lengths, not the size of all files in the directory,
-unique or allocated disk storage, a packaged build, or decoded/GPU memory.
+Under the summary links, **Observed metadata by format** shows the exact count,
+summed file metadata lengths (bytes) and summed encoded pixel area (width ×
+height per record) for PNG records and, only with `--jpeg`, JPEG records;
+with `--webp`, successfully read static WebP records. Selected formats with no
+metadata records show zero for all three values rather than disappearing.
+Only successfully read headers are included, even when there are budget or
+portability findings; malformed, skipped or unread headers are not counted.
+An incomplete scan totals the observed subset only. File bytes are not the
+size of all files in the directory, unique or allocated disk storage, or a
+packaged build. Encoded pixels are not a decoded or GPU memory estimate.
+The per-format pixel totals help compare image area with file size; they
+sum to the observed whole-inventory pixel total shown when
+`--max-total-image-pixels` is configured, without adding a rule or finding.
 
 When effective policy or traversal settings differ from the defaults, or
 `--require-assets` is enabled, the **Configured scan settings** panel lists
@@ -68,7 +73,10 @@ limits. Selected optional rules appear with their canonical CLI values;
 unlisted optional rules are off. Formats remain in the report summary.
 The panel does not include the root or raw command line, and an incomplete
 scan shows these as settings, not proof that each check ran. Whole-inventory
-byte, encoded-pixel and required-asset findings still require completion.
+byte, encoded-pixel, count and required-asset/selected-format findings still
+require completion. With `--require-format`, the panel displays the single
+effective lowercase format value; incomplete scans show the requirement
+without asserting that it is absent.
 When the total-file-byte rule is enabled, the settings panel also shows
 the actual observed file-byte total beside its configured maximum, even
 when this rule is not exceeded. It sums file lengths for each successfully

@@ -84,6 +84,35 @@ provides `--require-assets` by default, so explicitly set `require-assets:
 'false'` with `--min-assets`; otherwise the scanner rejects usage with exit 2.
 `--min-assets` still cannot exceed the effective `--max-entries`.
 
+To review unexpected extra inventory records, add `--max-assets` and its
+value on separate `scan-options` lines. The default `require-assets: 'true'`
+can remain enabled for a nonempty inventory capped at that value. With both
+`--min-assets` and `--max-assets`, set `require-assets: 'false'` and choose an
+inclusive range (equal bounds express an exact count of successfully
+inventoried selected paths). Both count bounds must be within the effective
+`--max-entries`. A reversed range is invalid usage (exit 2), while a complete
+inventory outside the range produces a finding (exit 1). Incomplete scans
+remain exit 2 without a final count-limit finding.
+
+For a project-specific lowercase naming convention, add `--lowercase-paths` on its own `scan-options` line. It reviews ASCII uppercase letters in relative inventoried asset paths, not the root name, and does not rename assets.
+
+To ensure a format is present even alongside other images, provide the selector
+and requirement as separate lines. The default nonempty gate can remain
+enabled; the two checks report distinct findings if both fail.
+
+```yaml
+with:
+  root: My Game/Textures
+  scan-options: |
+    --webp
+    --require-format
+    webp
+```
+
+`--require-format` accepts one lowercase value (`png`, `jpeg`, `webp`).
+JPEG and WebP require their corresponding selector; the requirement does not
+enable formats implicitly. See the [selected-format guide](BUDGETS.md#optional-selected-format-requirement).
+
 The action exposes two step outputs:
 
 - `exit-code`: `0` (complete, no findings), `1` (complete with findings), or
