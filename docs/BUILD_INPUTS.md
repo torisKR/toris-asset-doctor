@@ -97,7 +97,7 @@ numeric scan, budget and alignment options from this source revision. The
 example rejects unknown or repeated flags, malformed option values, extra
 roots, `--`, help/version and output/presence selectors; use the manifest
 fields instead. The scanner still validates ranges and policy interactions.
-`--power-of-two` is a valueless flag. For a minimum count greater than or
+`--power-of-two` and `--lowercase-paths` are valueless flags. The latter reviews uppercase ASCII letters in successfully inventoried relative asset paths, without renaming them or checking the scan root name. For a minimum count greater than or
 equal to one, choose `--min-assets N` with explicit `"require_assets": false`.
 Omitting that field or leaving it true combines incompatible presence flags;
 the scanner rejects that root with exit 2, without silently disabling either

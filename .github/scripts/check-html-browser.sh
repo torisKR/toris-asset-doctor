@@ -62,3 +62,5 @@ fi
 "$python" -B tests/html_min_assets.py --chromium-executable "$browser"
 
 "$python" -B tests/html_max_assets.py --chromium-executable "$browser"
+
+"$python" -B tests/html_lowercase_paths.py --chromium-executable "$browser"

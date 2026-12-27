@@ -5,7 +5,7 @@
       "id": "tiles",
       "root": "examples/demo/clean",
       "require_assets": false,
-      "options": ["--dimension-multiple", "16x16", "--power-of-two", "--min-assets", "2", "--max-assets", "2"]
+      "options": ["--dimension-multiple", "16x16", "--power-of-two", "--lowercase-paths", "--min-assets", "2", "--max-assets", "2"]
     },
     {
       "id": "backgrounds",
