@@ -152,6 +152,59 @@ cross-root duplicate content. They do not prove which files the build will
 package, verify pixel data, or test animations; keep your engine import,
 packaging and build validation as separate checks.
 
+## Compare inventories before and after an asset change
+
+The optional [inventory comparison example](../examples/ci/compare_inventory.py)
+uses Python 3's standard library to compare two explicit, trusted, complete
+`--json` reports. Capture both inventories from the same logical build input
+root with the same selected formats; keep the files outside the scanned tree.
+For example, collect a baseline before changing your app or game art:
+
+```sh
+toris-asset-doctor scan "My Game/Assets" --jpeg --webp --json > ../art-before.json
+```
+
+After changing the art, collect the second report and compare it (run Python
+with the example's path in your Asset Doctor source checkout, or save a copy
+in your project):
+
+```sh
+toris-asset-doctor scan "My Game/Assets" --jpeg --webp --json > ../art-after.json
+python3 examples/ci/compare_inventory.py ../art-before.json ../art-after.json
+```
+
+A scanner exit 1 may still produce a complete report with findings; that
+report can be compared. Do not compare incomplete scans. The example checks
+source schema versions 1 (PNG), 3 (PNG/JPEG), and 4 (PNG/WebP or
+PNG/JPEG/WebP). Both inputs must use the same schema and selected scope, even
+if one or both inventories are empty. Schema 4 carries the explicit
+`selected_formats` list; the script does not infer scope from observed files.
+It rejects malformed reports, repeated JSON keys or asset paths, invalid
+metadata and incomplete scans before emitting a comparison.
+
+The resulting JSON uses `comparison_schema_version: 1` with
+`source_schema_version`, `selected_formats`, `before`, `after`, and signed
+`delta` totals for `asset_count`,
+`file_bytes`, and `encoded_pixels` (after minus before). Totals and deltas use
+exact Python integers; use an integer-preserving JSON reader for very large
+values. It lists `added` and
+`removed` metadata rows, and `metadata_changed` rows with the same exact
+relative path and its before/after format, encoded dimensions, and file bytes.
+Each list is sorted by path; `unchanged_count` counts matching metadata. A
+literal case or Unicode spelling difference stays a separate path.
+
+Exit **0** means the comparison succeeded, even when metadata changed. Exit
+**2** means the input or comparison failed. This is not a new policy gate:
+review the counts/deltas or apply your own CI thresholds. The script compares
+successfully inspected inventory records, not physical file creation/deletion,
+changes to findings, full image content, decoded pixels, or GPU memory. An
+asset that becomes unreadable or unsupported may disappear from the inventory;
+same metadata does not mean same content. It does not infer renames or read
+asset paths. It only reads the two supplied JSON files and emits JSON on
+stdout; redirect that output yourself if you want to keep it. Reports do not
+prove which root or budget arguments were originally used, so verify those
+inputs separately.
+
 ## Reproduce a public two-root smoke test
 
 The [Toris Sprite Studio checkout](https://github.com/torisKR/toris-sprite-studio/tree/8c5b3d92f07f1329d7ca3a41794dee44cee644d4)
