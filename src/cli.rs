@@ -22,6 +22,7 @@ Examples:
   toris-asset-doctor scan ./assets --jpeg --json
   toris-asset-doctor scan ./assets --webp --json
   toris-asset-doctor scan ./assets --max-edge-pixels 2048 --max-file-bytes 2097152
+  toris-asset-doctor scan ./icons --min-edge-pixels 128
   toris-asset-doctor scan ./sprites --dimension-multiple 16x8
   toris-asset-doctor scan ./backgrounds --aspect-ratio 16:9
   toris-asset-doctor scan ./assets --jpeg --max-total-file-bytes 52428800
@@ -35,6 +36,7 @@ Options:
   --max-entries N    Stop after at most N directory entries (1..20000, default 20000).
   --max-depth N      Limit directory recursion (1..32, default 32).
   --max-edge-pixels N  Review sides over N pixels (default 4096).
+  --min-edge-pixels N  Review sides under N pixels (off by default).
   --max-file-bytes N   Review files over N bytes (default 8388608).
   --max-image-pixels N Review images over N encoded pixels (off by default).
   --max-total-file-bytes N Review completed inventory totals over N on-disk bytes (opt-in).
@@ -51,6 +53,7 @@ Budget thresholds are positive decimal integers; edge values fit in u32,
 byte and pixel-count values fit in u64. Equality is allowed. See docs/BUDGETS.md.
 Dimension multiples use two positive decimal u32 values separated by lowercase x.
 Aspect ratios use two positive decimal u32 values separated by a colon.
+The minimum edge cannot exceed the effective maximum edge (default 4096).
 
 ROOT defaults to the current folder. Use ./scan or -- scan for a folder named
 scan, or ./--name for a folder whose name begins with '-'.
@@ -170,6 +173,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
     let mut limits = Limits::default();
     let mut flags = ScanFlags::default();
     let mut edge_budget = None;
+    let mut min_edge_budget = None;
     let mut file_budget = None;
     let mut pixel_budget = None;
     let mut total_file_budget = None;
@@ -232,6 +236,14 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
                     )? as u32);
                     continue;
                 }
+                Some("--min-edge-pixels") if min_edge_budget.is_none() => {
+                    min_edge_budget = Some(budget_value(
+                        args.next(),
+                        "--min-edge-pixels",
+                        u64::from(u32::MAX),
+                    )? as u32);
+                    continue;
+                }
                 Some("--max-file-bytes") if file_budget.is_none() => {
                     file_budget = Some(budget_value(args.next(), "--max-file-bytes", u64::MAX)?);
                     continue;
@@ -265,6 +277,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
                     | "--max-entries"
                     | "--max-depth"
                     | "--max-edge-pixels"
+                    | "--min-edge-pixels"
                     | "--max-file-bytes"
                     | "--max-image-pixels"
                     | "--max-total-file-bytes"
@@ -293,12 +306,21 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
         }
     }
     let defaults = Budgets::default();
+    let max_edge_pixels = edge_budget.unwrap_or(defaults.max_edge_pixels);
+    if let Some(minimum) = min_edge_budget {
+        if minimum > max_edge_pixels {
+            return Err(usage_error(format!(
+                "--min-edge-pixels ({minimum}) cannot exceed the effective --max-edge-pixels ({max_edge_pixels}). Set a higher maximum if needed."
+            )));
+        }
+    }
     Ok(Command::Scan {
         root: root.unwrap_or_else(|| PathBuf::from(".")),
         format,
         limits,
         budgets: Budgets {
-            max_edge_pixels: edge_budget.unwrap_or(defaults.max_edge_pixels),
+            max_edge_pixels,
+            min_edge_pixels: min_edge_budget,
             max_file_bytes: file_budget.unwrap_or(defaults.max_file_bytes),
             max_image_pixels: pixel_budget,
             max_total_file_bytes: total_file_budget,

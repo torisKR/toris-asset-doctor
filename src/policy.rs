@@ -36,6 +36,7 @@ impl AspectRatio {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Budgets {
     pub max_edge_pixels: u32,
+    pub min_edge_pixels: Option<u32>,
     pub max_file_bytes: u64,
     pub max_image_pixels: Option<u64>,
     pub max_total_file_bytes: Option<u64>,
@@ -47,6 +48,7 @@ impl Default for Budgets {
     fn default() -> Self {
         Self {
             max_edge_pixels: EDGE_BUDGET_PX,
+            min_edge_pixels: None,
             max_file_bytes: FILE_BUDGET_BYTES,
             max_image_pixels: None,
             max_total_file_bytes: None,
@@ -100,6 +102,22 @@ pub fn evaluate(assets: &[Asset], budgets: &Budgets) -> Vec<Issue> {
                     asset.width, asset.height, budgets.max_edge_pixels
                 ),
             ));
+        }
+        if let Some(minimum) = budgets.min_edge_pixels {
+            if asset.width < minimum || asset.height < minimum {
+                issues.push(Issue::warning(
+                    match asset.format {
+                        ImageFormat::Png => "PNG_DIMENSION_SMALL",
+                        ImageFormat::Jpeg => "JPEG_DIMENSION_SMALL",
+                        ImageFormat::Webp => "WEBP_DIMENSION_SMALL",
+                    },
+                    &asset.path,
+                    format!(
+                        "{format} is {} x {} px. Review encoded sides under {minimum} px for your project.",
+                        asset.width, asset.height
+                    ),
+                ));
+            }
         }
         if asset.bytes > budgets.max_file_bytes {
             // Preserve the original default message exactly.
@@ -232,6 +250,36 @@ mod tests {
             height,
             bytes,
         }
+    }
+
+    #[test]
+    fn minimum_and_maximum_sides_are_inclusive_and_each_asset_warns_once_per_rule() {
+        let budgets = Budgets {
+            min_edge_pixels: Some(16),
+            max_edge_pixels: 32,
+            ..Budgets::default()
+        };
+        let issues = evaluate(
+            &[
+                asset("equal.png", 16, 32, 64),
+                asset("small.png", 15, 15, 64),
+                asset("narrow.png", 15, 32, 64),
+                asset("opposite.png", 8, 64, 64),
+                asset("large.png", 16, 33, 64),
+            ],
+            &budgets,
+        );
+        let observed: Vec<_> = issues.iter().map(|i| (i.path.as_str(), i.code)).collect();
+        assert_eq!(
+            observed,
+            [
+                ("large.png", "PNG_DIMENSION_LARGE"),
+                ("narrow.png", "PNG_DIMENSION_SMALL"),
+                ("opposite.png", "PNG_DIMENSION_LARGE"),
+                ("opposite.png", "PNG_DIMENSION_SMALL"),
+                ("small.png", "PNG_DIMENSION_SMALL"),
+            ]
+        );
     }
 
     #[test]
