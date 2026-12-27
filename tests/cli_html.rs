@@ -647,3 +647,101 @@ fn rankings_are_bounded_metric_specific_and_preserve_observed_inventory() {
             .contains("Largest metadata records"));
     }
 }
+
+#[test]
+fn observed_format_pixels_are_exact_beyond_u64_and_respect_scope_and_incompleteness() {
+    let f = Fixture::new();
+    let root = f.0.join("pixels");
+    fs::create_dir(&root).unwrap();
+    for i in 0..5 {
+        fs::write(
+            root.join(format!("large-{i}.png")),
+            header(2_147_483_647, 2_147_483_647),
+        )
+        .unwrap();
+    }
+    let jpeg = include_bytes!("fixtures/jpeg/orientation-6.jpg");
+    let webp = include_bytes!("fixtures/webp/aligned.webp");
+    fs::write(root.join("photo.jpg"), jpeg).unwrap();
+    fs::write(root.join("sheet.webp"), webp).unwrap();
+    fs::write(root.join("bad.png"), b"not an image").unwrap();
+    let png_pixels = 5 * 2_147_483_647_u128 * 2_147_483_647_u128;
+    let jpeg_pixels = 1_200 * 800_u128;
+    let webp_pixels = 32 * 16_u128;
+    let all_pixels = png_pixels + jpeg_pixels + webp_pixels;
+    assert!(png_pixels > u128::from(u64::MAX));
+    let card = |label: &str, records: usize, bytes: usize, pixels: u128| {
+        format!(
+            r#"<div class="format-card"><dt>{label}</dt><dd>Metadata records: <span class="number format-count">{records}</span></dd><dd>File bytes: <span class="number format-bytes">{bytes}</span></dd><dd>Encoded pixels: <span class="number format-pixels">{pixels}</span></dd></div>"#
+        )
+    };
+    let png_card = card("PNG", 5, 5 * 33, png_pixels);
+    let jpg_card = card("JPEG", 1, jpeg.len(), jpeg_pixels);
+    let webp_card = card("WebP", 1, webp.len(), webp_pixels);
+    let only_png = f.html(&["scan", "pixels", "--html"], 1);
+    assert!(only_png.contains(&png_card));
+    assert!(!only_png.contains(&jpg_card) && !only_png.contains(&webp_card));
+    assert!(!only_png.contains("total-image-pixels-summary"));
+    let mixed = f.html(
+        &[
+            "scan",
+            "pixels",
+            "--jpeg",
+            "--webp",
+            "--max-total-image-pixels",
+            "18446744073709551615",
+            "--html",
+        ],
+        1,
+    );
+    for expected in [&png_card, &jpg_card, &webp_card] {
+        assert!(mixed.contains(expected));
+    }
+    assert!(mixed.contains(&format!(
+        r#"class="number observed-total-image-pixels">{all_pixels}</code>"#
+    )));
+    assert!(mixed.contains("not decoded or GPU memory"));
+    assert!(mixed.contains("ASSET_TOTAL_IMAGE_PIXELS_LARGE"));
+    assert!(!mixed.contains("Observed subset only"));
+
+    fs::create_dir_all(root.join("z-child/deep")).unwrap();
+    fs::write(root.join("z-child/deep/skip.png"), header(7, 11)).unwrap();
+    let partial = f.html(
+        &[
+            "scan",
+            "pixels",
+            "--jpeg",
+            "--webp",
+            "--max-depth",
+            "1",
+            "--max-total-image-pixels",
+            "18446744073709551615",
+            "--html",
+        ],
+        2,
+    );
+    for expected in [&png_card, &jpg_card, &webp_card] {
+        assert!(partial.contains(expected));
+    }
+    assert!(partial.contains(&format!(
+        r#"class="number observed-total-image-pixels">{all_pixels}</code>"#
+    )));
+    assert!(partial.contains("Observed subset only"));
+    assert!(!partial.contains("ASSET_TOTAL_IMAGE_PIXELS_LARGE"));
+
+    let blank = f.0.join("zero");
+    fs::create_dir(&blank).unwrap();
+    let empty = f.html(&["scan", "zero", "--webp", "--html"], 0);
+    assert!(empty.contains(&card("PNG", 0, 0, 0)));
+    assert!(empty.contains(&card("WebP", 0, 0, 0)));
+    assert!(!empty.contains(&card("JPEG", 0, 0, 0)));
+    for args in [
+        &["scan", "pixels", "--jpeg", "--webp"][..],
+        &["scan", "pixels", "--jpeg", "--webp", "--json"][..],
+        &["scan", "pixels", "--jpeg", "--webp", "--summary"][..],
+    ] {
+        let output = String::from_utf8(f.run(args, 1).stdout).unwrap();
+        assert!(!output.contains("format-pixels"));
+        assert!(!output.contains("Encoded pixels:"));
+    }
+}
