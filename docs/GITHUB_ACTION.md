@@ -94,6 +94,8 @@ inventoried selected paths). Both count bounds must be within the effective
 inventory outside the range produces a finding (exit 1). Incomplete scans
 remain exit 2 without a final count-limit finding.
 
+For a project-specific lowercase naming convention, add `--lowercase-paths` on its own `scan-options` line. It reviews ASCII uppercase letters in relative inventoried asset paths, not the root name, and does not rename assets.
+
 The action exposes two step outputs:
 
 - `exit-code`: `0` (complete, no findings), `1` (complete with findings), or

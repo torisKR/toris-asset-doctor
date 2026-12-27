@@ -203,6 +203,70 @@ def run_max_assets_wrapper_cases():
             assert snapshot(workspace) == before, i
         print(f"{len(cases)} extra maximum-inventory wrapper cases passed; exact CLI reports and statuses.")
 
+
+def run_lowercase_paths_wrapper_cases():
+    """Use the actual source action with the optional relative-path convention."""
+    with tempfile.TemporaryDirectory(prefix="asset-workflow-naming-") as name:
+        sandbox = Path(name)
+        workspace = sandbox / "Caller project"
+        temp = sandbox / "Runner temp"
+        workspace.mkdir()
+        temp.mkdir()
+        clean = workspace / "Upper Root"
+        clean.mkdir()
+        mixed = workspace / "mixed"
+        (mixed / "UI").mkdir(parents=True)
+        partial = workspace / "partial"
+        (partial / "z-child").mkdir(parents=True)
+        gem = SOURCE / "examples/demo/clean/gem.png"
+        for path in (clean / "hero.png", mixed / "UI/item.png",
+                     partial / "A.png", partial / "z-child/B.png"):
+            shutil.copyfile(gem, path)
+        shutil.copyfile(SOURCE / "tests/fixtures/jpeg/orientation-6.jpg", mixed / "photo.JPG")
+        shutil.copyfile(SOURCE / "tests/fixtures/webp/aligned.webp", mixed / "Atlas.webp")
+        before = snapshot(workspace)
+        flag = "--lowercase-paths"
+        cases = [
+            ("Upper Root", "summary", [flag], 0, None, None),
+            ("mixed", "json", [flag], 1, ["PNG_PATH_ASCII_UPPERCASE"], None),
+            ("mixed", "json", [flag, "--jpeg", "--webp"], 1,
+             ["PNG_PATH_ASCII_UPPERCASE", "JPEG_PATH_ASCII_UPPERCASE", "WEBP_PATH_ASCII_UPPERCASE"], None),
+            ("partial", "json", [flag, "--max-entries", "2"], 2,
+             ["PNG_PATH_ASCII_UPPERCASE", "SCAN_ENTRY_LIMIT"], None),
+            ("mixed", "json", [flag, flag], 2, None, b"Duplicate option"),
+        ]
+        for i, (root, fmt, options, expected, codes, usage_error) in enumerate(cases):
+            output = sandbox / f"naming-outputs-{i}"
+            env = dict(os.environ, GITHUB_OUTPUT=str(output), GITHUB_WORKSPACE=str(workspace),
+                       RUNNER_TEMP=str(temp), ASSET_DOCTOR_ACTION_PATH=str(ACTION),
+                       CARGO_BUILD_TARGET="inapplicable-app-target", ASSET_DOCTOR_ROOT=root,
+                       ASSET_DOCTOR_FORMAT=fmt, ASSET_DOCTOR_REQUIRE="true",
+                       ASSET_DOCTOR_OPTIONS="\n".join(options))
+            if os.name == "nt":
+                env["RUNNER_OS"] = "Windows"
+            proc = subprocess.run(["bash", str(ACTION / "preflight.sh")], cwd=workspace,
+                                  env=env, capture_output=True, check=False)
+            actual = direct(workspace, root, fmt, True, options)
+            assert proc.returncode == 0 and actual.returncode == expected
+            outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+            assert outputs["exit-code"] == str(expected)
+            if usage_error is not None:
+                assert usage_error in actual.stderr and usage_error in proc.stderr
+                assert not actual.stdout and not proc.stdout and "report-path" not in outputs
+            else:
+                report_path = Path(outputs["report-path"])
+                assert report_path.is_absolute() and report_path.resolve().is_relative_to(temp.resolve())
+                assert report_path.read_bytes() == actual.stdout
+                assert proc.stdout == (actual.stdout if fmt == "summary" else b"")
+                if codes is not None:
+                    report = json.loads(actual.stdout)
+                    assert report["complete"] == (expected != 2)
+                    assert sorted(issue["code"] for issue in report["issues"]) == sorted(codes)
+                    if root == "partial":
+                        assert len(report["assets"]) == 1
+            assert snapshot(workspace) == before, i
+        print(f"{len(cases)} extra lowercase-path wrapper cases passed; exact CLI reports and statuses.")
+
 def verify_hosted():
     # These values are supplied by the actual composite steps in ci.yml.
     # `outcome` (not `conclusion`) proves expected nonzero gates failed.
@@ -237,5 +301,6 @@ if __name__ == "__main__":
     elif not sys.argv[1:]:
         run_wrapper_cases()
         run_max_assets_wrapper_cases()
+        run_lowercase_paths_wrapper_cases()
     else:
         sys.exit("Usage: python tests/action_preflight.py [--prepare-hosted|--verify-hosted]")

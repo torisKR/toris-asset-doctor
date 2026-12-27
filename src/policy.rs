@@ -54,6 +54,7 @@ pub struct Budgets {
     pub aspect_ratio: Option<AspectRatio>,
     pub exact_dimensions: Option<ExactDimensions>,
     pub power_of_two: bool,
+    pub lowercase_paths: bool,
 }
 
 impl Default for Budgets {
@@ -71,6 +72,7 @@ impl Default for Budgets {
             aspect_ratio: None,
             exact_dimensions: None,
             power_of_two: false,
+            lowercase_paths: false,
         }
     }
 }
@@ -309,6 +311,19 @@ pub fn evaluate(assets: &[Asset], budgets: &Budgets) -> Vec<Issue> {
                 ),
             ));
         }
+        // Only inspect the already inventoried relative path. This is a
+        // project convention, not Unicode normalization or a rename operation.
+        if budgets.lowercase_paths && asset.path.bytes().any(|b| b.is_ascii_uppercase()) {
+            issues.push(Issue::warning(
+                match asset.format {
+                    ImageFormat::Png => "PNG_PATH_ASCII_UPPERCASE",
+                    ImageFormat::Jpeg => "JPEG_PATH_ASCII_UPPERCASE",
+                    ImageFormat::Webp => "WEBP_PATH_ASCII_UPPERCASE",
+                },
+                &asset.path,
+                format!("Relative {format} path contains uppercase ASCII letters (A-Z). Review your project's lowercase naming convention."),
+            ));
+        }
         names.push((
             asset.format,
             asset.path.to_ascii_lowercase(),
@@ -365,6 +380,39 @@ mod tests {
             height,
             bytes,
         }
+    }
+
+    #[test]
+    fn lowercase_path_convention_is_ascii_only_and_distinct_from_case_collision() {
+        let budgets = Budgets {
+            lowercase_paths: true,
+            ..Budgets::default()
+        };
+        let assets = [
+            asset("folder/item.png", 16, 32, 64),
+            asset("Folder/item.PNG", 16, 32, 64),
+            asset("Icon.png", 16, 32, 64),
+            asset("Ω/Ж.png", 16, 32, 64),
+        ];
+        let issues = evaluate(&assets, &budgets);
+        let pairs: Vec<_> = issues.iter().map(|i| (i.path.as_str(), i.code)).collect();
+        assert_eq!(
+            pairs,
+            [
+                ("Folder/item.PNG", "PNG_PATH_ASCII_UPPERCASE"),
+                ("Folder/item.PNG", "PNG_PATH_CASE_COLLISION"),
+                ("Icon.png", "PNG_PATH_ASCII_UPPERCASE"),
+                ("folder/item.png", "PNG_PATH_CASE_COLLISION"),
+            ]
+        );
+        let old = evaluate(&assets, &Budgets::default());
+        assert_eq!(
+            old,
+            issues
+                .into_iter()
+                .filter(|i| i.code != "PNG_PATH_ASCII_UPPERCASE")
+                .collect::<Vec<_>>()
+        );
     }
 
     #[test]

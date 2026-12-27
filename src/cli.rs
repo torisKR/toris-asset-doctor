@@ -32,6 +32,7 @@ Examples:
   toris-asset-doctor scan ./backgrounds --aspect-ratio 16:9
   toris-asset-doctor scan ./tiles --exact-dimensions 64x32
   toris-asset-doctor scan ./textures --power-of-two
+  toris-asset-doctor scan ./textures --lowercase-paths
   toris-asset-doctor scan ./assets --jpeg --max-total-file-bytes 52428800
   toris-asset-doctor scan ./textures --webp --max-total-image-pixels 104857600
 
@@ -58,6 +59,7 @@ Options:
   --aspect-ratio W:H Review encoded width:height ratios different from W:H (opt-in).
   --exact-dimensions WxH Review encoded sizes different from W by H (opt-in).
   --power-of-two      Review encoded sides that are not powers of two (opt-in).
+  --lowercase-paths   Review ASCII uppercase letters in relative asset paths (opt-in).
   -h, --help         Show this help.
   -V, --version      Show the version.
   --                 Treat the following argument as a literal path.
@@ -211,6 +213,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
     let mut aspect_ratio = None;
     let mut exact_dimensions = None;
     let mut power_of_two = false;
+    let mut lowercase_paths = false;
     let mut seen_entries = false;
     let mut seen_depth = false;
     let mut literal = false;
@@ -352,6 +355,10 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
                     power_of_two = true;
                     continue;
                 }
+                Some("--lowercase-paths") if !lowercase_paths => {
+                    lowercase_paths = true;
+                    continue;
+                }
                 Some(
                     "--json"
                     | "--html"
@@ -373,7 +380,8 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
                     | "--dimension-multiple"
                     | "--aspect-ratio"
                     | "--exact-dimensions"
-                    | "--power-of-two",
+                    | "--power-of-two"
+                    | "--lowercase-paths",
                 ) => {
                     return Err(usage_error("Duplicate option."));
                 }
@@ -450,6 +458,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
             aspect_ratio,
             exact_dimensions,
             power_of_two,
+            lowercase_paths,
         },
         flags,
     })

@@ -456,6 +456,9 @@ fn configured_settings(
     if budgets.power_of_two {
         setting(out, "--power-of-two", "Enabled")?;
     }
+    if budgets.lowercase_paths {
+        setting(out, "--lowercase-paths", "Enabled")?;
+    }
     if let Some(value) = budgets.min_assets {
         setting(out, "--min-assets", value)?;
     }

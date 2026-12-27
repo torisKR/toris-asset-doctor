@@ -87,6 +87,15 @@ def actual_cases(base):
     (partial_root / "z-child").mkdir(parents=True)
     for relative in ("a.png", "b.png", "z-child/c.png"):
         shutil.copyfile(SOURCE / "examples/demo/clean/gem.png", partial_root / relative)
+    naming = workspace / "naming"
+    (naming / "UI").mkdir(parents=True)
+    shutil.copyfile(SOURCE / "examples/demo/clean/gem.png", naming / "UI/item.png")
+    shutil.copyfile(SOURCE / "tests/fixtures/jpeg/orientation-6.jpg", naming / "photo.JPG")
+    shutil.copyfile(SOURCE / "tests/fixtures/webp/aligned.webp", naming / "Atlas.webp")
+    naming_partial = workspace / "naming partial"
+    (naming_partial / "z-child").mkdir(parents=True)
+    for relative in ("A.png", "z-child/B.png"):
+        shutil.copyfile(SOURCE / "examples/demo/clean/gem.png", naming_partial / relative)
     before = snapshot(workspace)
     clean = job("tiles", literal, options=("--dimension-multiple", "16x16", "--aspect-ratio", "1:1"))
     photo = job("photos", mixed, "summary", options=("--jpeg", "--webp", "--max-edge-pixels", "4096"))
@@ -118,6 +127,10 @@ def actual_cases(base):
     maximum_limit = job("maximum-limit", literal, options=("--max-entries", "2", "--max-assets", "3"))
     maximum_range = job("maximum-range", literal, options=("--max-assets", "20001"))
     both_presence = job("both-presence", literal, options=("--min-assets", "1", "--max-assets", "2"))
+    naming_clean = job("naming-clean", literal, options=("--lowercase-paths",))
+    naming_png = job("naming-png", naming, options=("--lowercase-paths",))
+    naming_all = job("naming-all", naming, options=("--lowercase-paths", "--jpeg", "--webp"))
+    naming_incomplete = job("naming-partial", naming_partial, options=("--lowercase-paths", "--max-entries", "2"))
     cases = [
         ([clean, photo, mixed_json, empty], [0, 0, 0, 0]),
         ([warning, required_empty, clean, photo], [1, 1, 0, 0]),
@@ -131,6 +144,7 @@ def actual_cases(base):
         ([maximum_over, maximum_mixed, maximum_summary, maximum_html], [1, 1, 1, 1]),
         ([maximum_partial, reversed_count, maximum_limit, maximum_range, both_presence, clean],
          [2, 2, 2, 2, 2, 0]),
+        ([naming_clean, naming_png, naming_all, naming_incomplete], [0, 1, 1, 2]),
     ]
     roots = 0
     for i, (jobs, codes) in enumerate(cases):
@@ -156,6 +170,17 @@ def actual_cases(base):
             report = json.loads(max_partial.read_text(encoding="utf-8"))
             assert report["complete"] is False and len(report["assets"]) == 2
             assert [issue["code"] for issue in report["issues"]] == ["SCAN_ENTRY_LIMIT"]
+        for name, codes in (
+            ("naming-png", ["PNG_PATH_ASCII_UPPERCASE"]),
+            ("naming-all", ["PNG_PATH_ASCII_UPPERCASE", "JPEG_PATH_ASCII_UPPERCASE", "WEBP_PATH_ASCII_UPPERCASE"]),
+            ("naming-partial", ["PNG_PATH_ASCII_UPPERCASE", "SCAN_ENTRY_LIMIT"]),
+        ):
+            path = result_dir / f"root-{name}.json"
+            if path.exists():
+                report = json.loads(path.read_text(encoding="utf-8"))
+                assert sorted(issue["code"] for issue in report["issues"]) == sorted(codes)
+                if name == "naming-partial":
+                    assert not report["complete"] and len(report["assets"]) == 1
         assert snapshot(workspace) == before
         roots += len(jobs)
     sample = SOURCE / "examples/ci/preflight-demo.json"
@@ -198,6 +223,8 @@ def refusals(base, workspace, literal, clean, before):
         {"schema_version": 1, "roots": [dict(clean, options=["--max-assets", "+1"])]},
         {"schema_version": 1, "roots": [dict(clean, options=["--max-assets"])]},
         {"schema_version": 1, "roots": [dict(clean, options=["--max-assets", "1", "--max-assets", "2"])]},
+        {"schema_version": 1, "roots": [dict(clean, options=["--lowercase-paths", "--lowercase-paths"])]},
+        {"schema_version": 1, "roots": [dict(clean, options=["--lowercase-paths", "true"])]},
     ]
     for i, value in enumerate(cases):
         manifest.write_text(json.dumps(value), encoding="utf-8")
