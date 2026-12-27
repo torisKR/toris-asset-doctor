@@ -38,6 +38,7 @@ concurrent changes.
 | `JPEG_HEADER_LIMIT` | The bounded JPEG header inspection could not finish. This is an error, not a clean scan. |
 | `JPEG_DIMENSION_LARGE` | Either encoded axis exceeds the 4096-pixel side budget. |
 | `JPEG_DIMENSION_SMALL` | Either encoded axis is below the optional minimum side budget. |
+| `JPEG_DIMENSION_MISMATCH` | Encoded width or height differs from the optional exact size. |
 | `JPEG_FILE_LARGE` | Recognized JPEG file size exceeds the 8 MiB file budget. |
 | `JPEG_PATH_CASE_COLLISION` | Observed paths match after ASCII case folding. |
 | `JPEG_PATH_WINDOWS_INCOMPATIBLE` | Literal JPEG path is incompatible with ordinary Windows names, or its extension appears JPEG only after trailing dot/space trimming; those trimmed names are warned about, never inspected as JPEG. |

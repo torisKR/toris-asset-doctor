@@ -1,6 +1,6 @@
 //! Offline terminal interface. Parsing is independent of filesystem access.
 use crate::model::{Issue, Limits, ScanReport, Severity, MAX_DEPTH, MAX_ENTRIES};
-use crate::policy::{AspectRatio, Budgets, DimensionMultiple};
+use crate::policy::{AspectRatio, Budgets, DimensionMultiple, ExactDimensions};
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::num::NonZeroU32;
@@ -25,6 +25,7 @@ Examples:
   toris-asset-doctor scan ./icons --min-edge-pixels 128
   toris-asset-doctor scan ./sprites --dimension-multiple 16x8
   toris-asset-doctor scan ./backgrounds --aspect-ratio 16:9
+  toris-asset-doctor scan ./tiles --exact-dimensions 64x32
   toris-asset-doctor scan ./assets --jpeg --max-total-file-bytes 52428800
 
 Options:
@@ -42,6 +43,7 @@ Options:
   --max-total-file-bytes N Review completed inventory totals over N on-disk bytes (opt-in).
   --dimension-multiple WxH Review encoded dimensions not divisible by W and H (opt-in).
   --aspect-ratio W:H Review encoded width:height ratios different from W:H (opt-in).
+  --exact-dimensions WxH Review encoded sizes different from W by H (opt-in).
   -h, --help         Show this help.
   -V, --version      Show the version.
   --                 Treat the following argument as a literal path.
@@ -52,6 +54,7 @@ Exit codes: 0 = complete, no findings; 1 = complete, findings present;
 Budget thresholds are positive decimal integers; edge values fit in u32,
 byte and pixel-count values fit in u64. Equality is allowed. See docs/BUDGETS.md.
 Dimension multiples use two positive decimal u32 values separated by lowercase x.
+Exact dimensions use two positive decimal u32 values separated by lowercase x.
 Aspect ratios use two positive decimal u32 values separated by a colon.
 The minimum edge cannot exceed the effective maximum edge (default 4096).
 
@@ -146,6 +149,12 @@ fn aspect_ratio_value(value: Option<OsString>) -> Result<AspectRatio, String> {
         .ok_or_else(|| usage_error("--aspect-ratio needs WIDTH:HEIGHT with positive decimal integers from 1 to 4294967295."))
 }
 
+fn exact_dimensions_value(value: Option<OsString>) -> Result<ExactDimensions, String> {
+    positive_pair(value, 'x')
+        .map(|(width, height)| ExactDimensions { width, height })
+        .ok_or_else(|| usage_error("--exact-dimensions needs WIDTHxHEIGHT with positive decimal integers from 1 to 4294967295."))
+}
+
 fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
     let mut args = args.into_iter().peekable();
     if args.peek().is_some_and(|s| s == "scan") {
@@ -179,6 +188,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
     let mut total_file_budget = None;
     let mut dimension_multiple = None;
     let mut aspect_ratio = None;
+    let mut exact_dimensions = None;
     let mut seen_entries = false;
     let mut seen_depth = false;
     let mut literal = false;
@@ -268,6 +278,10 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
                     aspect_ratio = Some(aspect_ratio_value(args.next())?);
                     continue;
                 }
+                Some("--exact-dimensions") if exact_dimensions.is_none() => {
+                    exact_dimensions = Some(exact_dimensions_value(args.next())?);
+                    continue;
+                }
                 Some(
                     "--json"
                     | "--html"
@@ -282,7 +296,8 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
                     | "--max-image-pixels"
                     | "--max-total-file-bytes"
                     | "--dimension-multiple"
-                    | "--aspect-ratio",
+                    | "--aspect-ratio"
+                    | "--exact-dimensions",
                 ) => {
                     return Err(usage_error("Duplicate option."));
                 }
@@ -326,6 +341,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
             max_total_file_bytes: total_file_budget,
             dimension_multiple,
             aspect_ratio,
+            exact_dimensions,
         },
         flags,
     })

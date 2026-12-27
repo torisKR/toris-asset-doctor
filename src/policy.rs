@@ -30,7 +30,14 @@ impl AspectRatio {
     }
 }
 
-/// Project-specific advisory thresholds, dimension alignment and aspect ratio,
+/// Desired encoded image width and height, not a ratio or alignment rule.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ExactDimensions {
+    pub width: NonZeroU32,
+    pub height: NonZeroU32,
+}
+
+/// Project-specific advisory thresholds, dimension alignment, ratio and size,
 /// separate from the scan traversal caps. Pixel area is opt-in and always
 /// describes encoded dimensions, not memory.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -42,6 +49,7 @@ pub struct Budgets {
     pub max_total_file_bytes: Option<u64>,
     pub dimension_multiple: Option<DimensionMultiple>,
     pub aspect_ratio: Option<AspectRatio>,
+    pub exact_dimensions: Option<ExactDimensions>,
 }
 
 impl Default for Budgets {
@@ -54,6 +62,7 @@ impl Default for Budgets {
             max_total_file_bytes: None,
             dimension_multiple: None,
             aspect_ratio: None,
+            exact_dimensions: None,
         }
     }
 }
@@ -194,6 +203,22 @@ pub fn evaluate(assets: &[Asset], budgets: &Budgets) -> Vec<Issue> {
                 ));
             }
         }
+        if let Some(exact) = budgets.exact_dimensions {
+            if asset.width != exact.width.get() || asset.height != exact.height.get() {
+                issues.push(Issue::warning(
+                    match asset.format {
+                        ImageFormat::Png => "PNG_DIMENSION_MISMATCH",
+                        ImageFormat::Jpeg => "JPEG_DIMENSION_MISMATCH",
+                        ImageFormat::Webp => "WEBP_DIMENSION_MISMATCH",
+                    },
+                    &asset.path,
+                    format!(
+                        "{format} has {} x {} px encoded dimensions, which do not match the requested {} x {} px size.",
+                        asset.width, asset.height, exact.width, exact.height
+                    ),
+                ));
+            }
+        }
         names.push((
             asset.format,
             asset.path.to_ascii_lowercase(),
@@ -250,6 +275,40 @@ mod tests {
             height,
             bytes,
         }
+    }
+
+    #[test]
+    fn exact_size_requires_both_ordered_axes_and_warns_once() {
+        let budgets = Budgets {
+            exact_dimensions: Some(ExactDimensions {
+                width: NonZeroU32::new(32).unwrap(),
+                height: NonZeroU32::new(16).unwrap(),
+            }),
+            ..Budgets::default()
+        };
+        let issues = evaluate(
+            &[
+                asset("equal.png", 32, 16, 64),
+                asset("width.png", 31, 16, 64),
+                asset("height.png", 32, 17, 64),
+                asset("scaled.png", 64, 32, 64),
+                asset("rotated.png", 16, 32, 64),
+            ],
+            &budgets,
+        );
+        let rows: Vec<_> = issues.iter().map(|i| (i.path.as_str(), i.code)).collect();
+        assert_eq!(
+            rows,
+            [
+                ("height.png", "PNG_DIMENSION_MISMATCH"),
+                ("rotated.png", "PNG_DIMENSION_MISMATCH"),
+                ("scaled.png", "PNG_DIMENSION_MISMATCH"),
+                ("width.png", "PNG_DIMENSION_MISMATCH"),
+            ]
+        );
+        assert!(issues
+            .iter()
+            .all(|i| i.message.contains("requested 32 x 16 px size")));
     }
 
     #[test]

@@ -7,7 +7,7 @@ The default scan keeps its existing advisory checks:
 - An on-disk file larger than 8 MiB (8388608 bytes).
 - No minimum encoded side or pixel-count limit.
 
-Override either default or opt into a third independent threshold. For
+Override either default or opt into additional independent thresholds. For
 example, review each image over a 2048-pixel side, 2 MiB on disk, or 1048576
 encoded pixels, in a mixed PNG/JPEG asset folder:
 
@@ -151,6 +151,39 @@ may still report mismatches for its observed metadata records but
 remains exit 2; whole-inventory presence and aggregate policies retain
 their existing complete-only behavior.
 
+## Optional exact encoded dimensions
+
+Use `--exact-dimensions WIDTHxHEIGHT` when a folder should contain
+assets exported at one specific size, such as 64 × 32 pixel tiles:
+
+```sh
+toris-asset-doctor scan "My Game/Tiles" --exact-dimensions 64x32 --webp --require-assets --json
+```
+
+Each axis is a positive ASCII decimal integer from 1 to 4294967295,
+separated by lowercase `x`. Signs, spaces, suffixes, fractions, and
+extra separators are invalid. Width and height are ordered, not
+interchangeable: 64 × 32 passes, while 32 × 64, 128 × 64, and 64 × 31
+do not. A mismatch on either or both axes adds one
+`PNG_DIMENSION_MISMATCH`, `JPEG_DIMENSION_MISMATCH`, or
+`WEBP_DIMENSION_MISMATCH` warning with the observed and requested sizes.
+
+This opt-in rule checks successfully inventoried selected image metadata.
+It is independent of `--aspect-ratio`, `--dimension-multiple`, and the
+minimum/maximum size budgets. For example, 128 × 64 passes a 2:1 ratio
+and 64x32 alignment but not a 64x32 exact-size rule. A matching exact
+size can still exceed a selected budget, and deliberately different
+policy targets are evaluated as separate findings; the existing
+minimum/maximum range validation is unchanged. Select only folders
+intended to use one export size.
+
+This is an encoded-size check, not EXIF-oriented dimensions, resampling
+quality, sprite content, importer compatibility, or app-store
+certification. The report schema is unchanged. An incomplete scan
+remains exit 2 and may report mismatches for observed records; the
+complete-only presence and total-byte rules are unchanged. No assets
+are modified.
+
 These are **review thresholds**, not engine limits, platform certification,
 decoded-pixel or GPU-memory estimates. JPEG dimensions are encoded, not
 EXIF-oriented. File bytes are metadata from disk, not installed size;
@@ -160,5 +193,5 @@ texture format, mipmaps, or actual runtime memory usage.
 Exit codes are unchanged: 0 = completed without findings (possibly an empty
 inventory), 1 = completed with findings, 2 = invalid or incomplete scan.
 A higher threshold never turns an incomplete scan into success. Invalid
-or repeated budget/alignment/ratio options fail with exit 2 before scanning, even with
+or repeated budget/alignment/ratio/exact-dimension options fail with exit 2 before scanning, even with
 `--json`. See the [build input guide](BUILD_INPUTS.md) for a CI workflow.
