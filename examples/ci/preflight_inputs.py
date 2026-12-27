@@ -15,6 +15,8 @@ SUFFIX = {"json": "json", "html": "html", "summary": "txt"}
 # This example accepts only scan options documented at this source revision.
 # The scanner remains authoritative for numeric ranges and policy interactions.
 FLAG_OPTIONS = {"--jpeg", "--webp", "--power-of-two", "--lowercase-paths"}
+FORMAT_OPTION = "--require-format"
+FORMAT_VALUES = {"png", "jpeg", "webp"}
 VALUE_OPTIONS = {
     "--max-entries": None,
     "--min-assets": None,
@@ -81,10 +83,14 @@ def validate_options(options):
     seen = set()
     tokens = iter(options)
     for flag in tokens:
-        if flag in seen or (flag not in FLAG_OPTIONS and flag not in VALUE_OPTIONS):
+        if flag in seen or (flag not in FLAG_OPTIONS and flag not in VALUE_OPTIONS
+                            and flag != FORMAT_OPTION):
             raise ValueError("options contain an unknown or repeated scan flag")
         seen.add(flag)
-        if flag in VALUE_OPTIONS:
+        if flag == FORMAT_OPTION:
+            if next(tokens, "") not in FORMAT_VALUES:
+                raise ValueError("--require-format needs exactly one of png, jpeg or webp")
+        elif flag in VALUE_OPTIONS:
             value = next(tokens, "")
             separator = VALUE_OPTIONS[flag]
             sides = value.split(separator) if separator else [value]
@@ -156,6 +162,26 @@ def fresh_report_dir(requested, jobs):
     return reports
 
 
+def has_required_metadata(report, schema, required):
+    # Schema 1 implicitly inventories PNG; schemas 3 and 4 carry explicit
+    # format names. Only a reported metadata record of the required format
+    # counts, not a filename suffix or an incomplete placeholder record.
+    for record in report["assets"]:
+        if not isinstance(record, dict):
+            continue
+        if schema == 1:
+            if required != "png" or "format" in record:
+                continue
+        elif record.get("format") != required:
+            continue
+        path = record.get("path")
+        if (isinstance(path, str) and path
+                and all(type(record.get(key)) is int and record[key] > 0
+                        for key in ("width", "height", "bytes"))):
+            return True
+    return False
+
+
 def json_matches_status(path, code, job):
     report = read_json(path)
     schema = 4 if "--webp" in job["options"] else 3 if "--jpeg" in job["options"] else 1
@@ -176,6 +202,12 @@ def json_matches_status(path, code, job):
         if "--max-assets" in job["options"]:
             value = job["options"][job["options"].index("--max-assets") + 1]
             if count > int(value.lstrip("0")):
+                return False
+        if FORMAT_OPTION in job["options"]:
+            required = job["options"][job["options"].index(FORMAT_OPTION) + 1]
+            if required != "png" and f"--{required}" not in job["options"]:
+                return False
+            if not has_required_metadata(report, schema, required):
                 return False
         return report["complete"] and not report["issues"] and count >= minimum
     if code == 1:

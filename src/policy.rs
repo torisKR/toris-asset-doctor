@@ -50,6 +50,7 @@ pub struct Budgets {
     pub max_total_image_pixels: Option<u64>,
     pub min_assets: Option<usize>,
     pub max_assets: Option<usize>,
+    pub required_format: Option<ImageFormat>,
     pub dimension_multiple: Option<DimensionMultiple>,
     pub aspect_ratio: Option<AspectRatio>,
     pub exact_dimensions: Option<ExactDimensions>,
@@ -68,6 +69,7 @@ impl Default for Budgets {
             max_total_image_pixels: None,
             min_assets: None,
             max_assets: None,
+            required_format: None,
             dimension_multiple: None,
             aspect_ratio: None,
             exact_dimensions: None,
@@ -164,6 +166,25 @@ pub fn evaluate_max_assets(report: &ScanReport, budgets: &Budgets) -> Option<Iss
         "ASSET_INVENTORY_LARGE",
         "",
         format!("Inventoried {count} {scope} metadata record(s), above the project maximum of {maximum}. Review the selected asset folder for unexpected extra records."),
+    ))
+}
+
+/// A selected format's absence can be established only for a completed scan.
+/// Count successful metadata records, not extensions or full decoded images.
+pub fn evaluate_required_format(report: &ScanReport, budgets: &Budgets) -> Option<Issue> {
+    let required = budgets.required_format?;
+    if !report.complete
+        || !report.selected_formats().contains(&required)
+        || report.assets.iter().any(|asset| asset.format == required)
+    {
+        return None;
+    }
+    let label = required.label();
+    let scope = report.scope();
+    Some(Issue::warning(
+        "ASSET_REQUIRED_FORMAT_MISSING",
+        "",
+        format!("No {label} metadata records were read successfully in the completed {scope} inventory; the project requires at least one. Check the asset folder and review any header or path findings."),
     ))
 }
 
@@ -599,6 +620,45 @@ mod tests {
         assert!(evaluate_max_assets(&report, &Budgets::default()).is_none());
         report.complete = false;
         assert!(evaluate_max_assets(&report, &budgets).is_none());
+    }
+
+    #[test]
+    fn required_format_needs_one_selected_metadata_record_and_completed_scan() {
+        for required in [ImageFormat::Png, ImageFormat::Jpeg, ImageFormat::Webp] {
+            let budgets = Budgets {
+                required_format: Some(required),
+                ..Budgets::default()
+            };
+            let mut report = ScanReport {
+                include_jpeg: true,
+                include_webp: true,
+                ..ScanReport::default()
+            };
+            let mut other = asset("other.png", 16, 32, 64);
+            if required == ImageFormat::Png {
+                other.format = ImageFormat::Jpeg;
+            }
+            report.assets.push(other);
+            let issue = evaluate_required_format(&report, &budgets).unwrap();
+            assert_eq!(
+                (issue.code, issue.path.as_str(), issue.severity),
+                ("ASSET_REQUIRED_FORMAT_MISSING", "", Severity::Warning)
+            );
+            assert!(issue.message.contains(required.label()));
+            assert!(evaluate_required_format(&report, &Budgets::default()).is_none());
+            report.complete = false;
+            assert!(evaluate_required_format(&report, &budgets).is_none());
+            report.complete = true;
+            let mut matching = asset("required", 16, 32, 64);
+            matching.format = required;
+            report.assets.push(matching);
+            assert!(evaluate_required_format(&report, &budgets).is_none());
+        }
+        let budgets = Budgets {
+            required_format: Some(ImageFormat::Jpeg),
+            ..Budgets::default()
+        };
+        assert!(evaluate_required_format(&ScanReport::default(), &budgets).is_none());
     }
 
     #[test]

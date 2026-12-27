@@ -267,6 +267,79 @@ def run_lowercase_paths_wrapper_cases():
             assert snapshot(workspace) == before, i
         print(f"{len(cases)} extra lowercase-path wrapper cases passed; exact CLI reports and statuses.")
 
+
+def run_required_format_wrapper_cases():
+    """Check the new typed value through the existing literal source wrapper."""
+    with tempfile.TemporaryDirectory(prefix="asset-workflow-format-") as name:
+        sandbox = Path(name)
+        workspace, temp = sandbox / "Caller project", sandbox / "Runner temp"
+        workspace.mkdir()
+        temp.mkdir()
+        root = "-Required assets"
+        shutil.copytree(SOURCE / "examples/demo/clean", workspace / root)
+        (workspace / "empty").mkdir()
+        (workspace / "mixed").mkdir()
+        (workspace / "partial" / "z-child").mkdir(parents=True)
+        (workspace / "naming" / "z-child").mkdir(parents=True)
+        gem = SOURCE / "examples/demo/clean/gem.png"
+        jpeg = SOURCE / "tests/fixtures/jpeg/orientation-6.jpg"
+        webp = SOURCE / "tests/fixtures/webp/aligned.webp"
+        for target, payload in (("mixed/tile.png", gem), ("mixed/photo.jpg", jpeg),
+                                ("mixed/atlas.webp", webp), ("partial/a.png", gem),
+                                ("partial/z-child/b.jpg", jpeg), ("naming/A.png", gem),
+                                ("naming/z-child/b.jpg", jpeg)):
+            shutil.copyfile(payload, workspace / target)
+        before = snapshot(workspace)
+        missing = "ASSET_REQUIRED_FORMAT_MISSING"
+        cases = [
+            (root, "summary", True, ["--require-format", "png"], 0, None, None),
+            ("mixed", "json", True, ["--require-format", "jpeg", "--jpeg"], 0, [], None),
+            ("mixed", "json", False, ["--webp", "--require-format", "webp", "--min-assets", "2"], 0, [], None),
+            (root, "json", True, ["--webp", "--require-format", "webp"], 1, [missing], None),
+            (root, "html", True, ["--jpeg", "--require-format", "jpeg"], 1, None, None),
+            ("empty", "json", True, ["--require-format", "png"], 1, ["ASSET_INVENTORY_EMPTY", missing], None),
+            ("partial", "json", True, ["--jpeg", "--require-format", "jpeg", "--max-entries", "2"], 2,
+             ["SCAN_ENTRY_LIMIT"], None),
+            (root, "json", True, ["--require-format", "webp"], 2, None, b"--require-format webp needs --webp"),
+            (root, "json", True, ["--require-format", "PNG"], 2, None, b"--require-format needs exactly one"),
+            ("naming", "json", True, ["--webp", "--lowercase-paths", "--require-format", "webp"], 1,
+             [missing, "PNG_PATH_ASCII_UPPERCASE"], None),
+            ("naming", "json", True, ["--jpeg", "--lowercase-paths", "--require-format", "jpeg"], 1,
+             ["PNG_PATH_ASCII_UPPERCASE"], None),
+            ("naming", "json", True, ["--jpeg", "--lowercase-paths", "--require-format", "jpeg", "--max-entries", "2"], 2,
+             ["PNG_PATH_ASCII_UPPERCASE", "SCAN_ENTRY_LIMIT"], None),
+        ]
+        for i, (path, fmt, required, options, expected, codes, usage_error) in enumerate(cases):
+            output = sandbox / f"format-outputs-{i}"
+            env = dict(os.environ, GITHUB_OUTPUT=str(output), GITHUB_WORKSPACE=str(workspace),
+                       RUNNER_TEMP=str(temp), ASSET_DOCTOR_ACTION_PATH=str(ACTION),
+                       CARGO_BUILD_TARGET="inapplicable-app-target", ASSET_DOCTOR_ROOT=path,
+                       ASSET_DOCTOR_FORMAT=fmt, ASSET_DOCTOR_REQUIRE=str(required).lower(),
+                       ASSET_DOCTOR_OPTIONS="\n".join(options))
+            if os.name == "nt":
+                env["RUNNER_OS"] = "Windows"
+            proc = subprocess.run(["bash", str(ACTION / "preflight.sh")], cwd=workspace,
+                                  env=env, capture_output=True, check=False)
+            actual = direct(workspace, path, fmt, required, options)
+            assert proc.returncode == 0 and actual.returncode == expected, (i, proc.stderr, actual.stderr)
+            outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+            assert outputs["exit-code"] == str(expected)
+            if usage_error is not None:
+                assert usage_error in actual.stderr and usage_error in proc.stderr
+                assert not actual.stdout and "report-path" not in outputs and not proc.stdout
+            else:
+                report_path = Path(outputs["report-path"])
+                assert report_path.is_absolute() and report_path.resolve().is_relative_to(temp.resolve())
+                assert report_path.read_bytes() == actual.stdout
+                assert proc.stdout == (actual.stdout if fmt == "summary" else b"")
+                if codes is not None:
+                    report = json.loads(actual.stdout)
+                    assert report["complete"] == (expected != 2)
+                    assert [issue["code"] for issue in report["issues"]] == codes, (i, report)
+            assert snapshot(workspace) == before, i
+        print(f"{len(cases)} extra selected-format wrapper cases passed; exact CLI reports and statuses.")
+
+
 def verify_hosted():
     # These values are supplied by the actual composite steps in ci.yml.
     # `outcome` (not `conclusion`) proves expected nonzero gates failed.
@@ -276,6 +349,7 @@ def verify_hosted():
         ("FINDINGS", "examples/demo/oversized", "json", True,
          ["--max-edge-pixels", "8192", "--power-of-two"], 1),
         ("INCOMPLETE", HOSTED_ROOT, "json", True, ["--max-entries", "1"], 2),
+        ("REQUIRED_FORMAT", HOSTED_ROOT, "json", True, ["--webp", "--require-format", "webp"], 1),
     ]
     for name, root, fmt, required, options, status in cases:
         assert os.environ[f"ACTION_{name}_OUTCOME"] == ("success" if status == 0 else "failure"), name
@@ -289,6 +363,10 @@ def verify_hosted():
             assert report["complete"] == (status != 2), name
             if name == "FINDINGS":
                 assert [issue["code"] for issue in report["issues"]] == ["PNG_DIMENSION_NOT_POWER_OF_TWO"]
+            if name == "REQUIRED_FORMAT":
+                assert [issue["code"] for issue in report["issues"]] == ["ASSET_REQUIRED_FORMAT_MISSING"]
+                assert report["selected_formats"] == ["png", "webp"]
+                assert len(report["assets"]) == 2
     assert snapshot(SOURCE / HOSTED_ROOT) == snapshot(SOURCE / "examples/demo/clean")
     print(f"{len(cases)} actual hosted composite actions matched the release CLI exactly.")
 
@@ -302,5 +380,6 @@ if __name__ == "__main__":
         run_wrapper_cases()
         run_max_assets_wrapper_cases()
         run_lowercase_paths_wrapper_cases()
+        run_required_format_wrapper_cases()
     else:
         sys.exit("Usage: python tests/action_preflight.py [--prepare-hosted|--verify-hosted]")

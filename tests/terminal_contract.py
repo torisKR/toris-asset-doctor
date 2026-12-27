@@ -316,6 +316,20 @@ def main():
                 ("empty", require + ["--max-assets", "1"], [], 0, True,
                  [("", "ASSET_INVENTORY_EMPTY", "warning")]),
             ]
+            # Each selected format must be represented by metadata independently
+            # of the total count, even in a mixed inventory. Incomplete scans
+            # cannot establish absence of any required format.
+            for required in selected:
+                requirement = ["--require-format", required]
+                missing_format = [("", "ASSET_REQUIRED_FORMAT_MISSING", "warning")]
+                cases.extend([
+                    ("catalog", requirement, full, 11, True, []),
+                    ("empty", requirement, [], 0, True, missing_format),
+                    ("catalog", requirement + ["--max-entries", "1"], [], 1,
+                     False, [(".", "SCAN_ENTRY_LIMIT", "error")]),
+                ])
+            cases.append(("optional", ["--require-format", "png"], optional, 2,
+                          True, [("", "ASSET_REQUIRED_FORMAT_MISSING", "warning")]))
             # Every case's independent inventory/finding oracle determines exit,
             # then all four terminal/JSON output modes must agree with those facts.
             for root, options, wanted, entries, complete, findings in cases:

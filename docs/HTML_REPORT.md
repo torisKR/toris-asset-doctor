@@ -73,7 +73,10 @@ limits. Selected optional rules appear with their canonical CLI values;
 unlisted optional rules are off. Formats remain in the report summary.
 The panel does not include the root or raw command line, and an incomplete
 scan shows these as settings, not proof that each check ran. Whole-inventory
-byte, encoded-pixel and required-asset findings still require completion.
+byte, encoded-pixel, count and required-asset/selected-format findings still
+require completion. With `--require-format`, the panel displays the single
+effective lowercase format value; incomplete scans show the requirement
+without asserting that it is absent.
 When the total-file-byte rule is enabled, the settings panel also shows
 the actual observed file-byte total beside its configured maximum, even
 when this rule is not exceeded. It sums file lengths for each successfully
