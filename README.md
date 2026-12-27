@@ -88,10 +88,13 @@ toris-asset-doctor scan "My Game/Sprite Sheets" --dimension-multiple 16x8
 toris-asset-doctor scan "My Game/Backgrounds" --aspect-ratio 16:9 --webp
 toris-asset-doctor scan "My Game/Tiles" --exact-dimensions 64x32 --require-assets
 toris-asset-doctor scan "My Game/Textures" --power-of-two --webp
+toris-asset-doctor scan "My Game/Textures" --lowercase-paths --webp
 toris-asset-doctor scan "My Game/Textures" --max-total-image-pixels 104857600 --webp
 toris-asset-doctor scan "My Game/Icons" --min-edge-pixels 128
 toris-asset-doctor --help
 ```
+
+Use the optional [lowercase path convention](docs/BUDGETS.md#optional-ascii-lowercase-relative-paths) to review uppercase ASCII letters in successfully inventoried relative asset paths, even when no case collision is present.
 
 The normal output is for people; for the default PNG-only scan, `--json` produces a machine-readable report (schema version 1) containing the scan's completeness flag, entry count, asset inventory and findings. Redirect it to a report file only if you choose to do so. For compact CI logs, use `--summary` instead of the default detailed text. It reports the selected formats, scanned entry and metadata record counts, completeness, and finding counts grouped by severity and code (highest count first, then code). Findings are records, not unique files. Paths and messages are omitted; rerun without `--summary` for details. An incomplete scan summarizes only the observed subset and still exits 2. Fatal root errors use the same diagnostic as detailed text. Choose one of `--summary`, `--dimensions`, `--json`, or `--html`; they cannot be combined.
 

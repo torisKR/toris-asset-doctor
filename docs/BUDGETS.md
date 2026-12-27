@@ -311,6 +311,34 @@ compression, EXIF-oriented dimensions or decoded pixels. The report
 schema is unchanged; partial scans may warn on observed records but
 still exit 2. Complete-only presence and total-budget checks are unchanged.
 
+## Optional ASCII lowercase relative paths
+
+If your project uses a lowercase naming convention for exported textures,
+sprite sheets or icons, opt into `--lowercase-paths` (no value required):
+
+```sh
+toris-asset-doctor scan "My Game/Textures" --lowercase-paths --webp --require-assets --json
+```
+
+Each successfully inventoried selected image whose relative path contains any
+uppercase ASCII letter (A–Z) receives one `PNG_PATH_ASCII_UPPERCASE`,
+`JPEG_PATH_ASCII_UPPERCASE` or `WEBP_PATH_ASCII_UPPERCASE` warning. The
+rule examines the relative directory components, filename and literal
+extension together. For example, `UI/icon.png`, `icon.PNG` and
+`Hero.png` warn, while `ui/icon.png` passes. The supplied scan root's
+own name is not part of the relative path. Unicode letters and other
+characters are left as they are; this is not an ASCII-only path policy,
+Unicode lowercase test, normalization or an engine/platform requirement.
+
+This is independent of the existing case-collision and Windows-name checks.
+A lone uppercase path can warn even when no case collision exists. The tool
+does not rename paths, rewrite project references or inspect extra files;
+review changes carefully in your project. Invalid, skipped and unselected
+entries without metadata are not checked by this opt-in convention.
+An incomplete scan may warn for its observed records while still exiting 2.
+The HTML settings panel lists the enabled flag. JSON schema and default
+reports are unchanged.
+
 These are **review thresholds**, not engine limits, platform certification,
 decoded-pixel or GPU-memory estimates. JPEG dimensions are encoded, not
 EXIF-oriented. File bytes are metadata from disk, not installed size;

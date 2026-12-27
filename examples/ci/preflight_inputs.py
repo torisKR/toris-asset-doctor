@@ -14,7 +14,7 @@ import unicodedata
 SUFFIX = {"json": "json", "html": "html", "summary": "txt"}
 # This example accepts only scan options documented at this source revision.
 # The scanner remains authoritative for numeric ranges and policy interactions.
-FLAG_OPTIONS = {"--jpeg", "--webp", "--power-of-two"}
+FLAG_OPTIONS = {"--jpeg", "--webp", "--power-of-two", "--lowercase-paths"}
 VALUE_OPTIONS = {
     "--max-entries": None,
     "--min-assets": None,
