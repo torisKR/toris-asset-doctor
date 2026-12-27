@@ -77,6 +77,7 @@ The optional `--jpeg` flag adds JPEG frame-header metadata and encoded dimension
 ```sh
 toris-asset-doctor scan "My Game/Assets" --json
 toris-asset-doctor scan "My Game/Assets" --summary
+toris-asset-doctor scan "My Game/Sprites" --dimensions
 toris-asset-doctor scan "My Game/Assets" --require-assets --json
 toris-asset-doctor scan "My Game/Sprites" --min-assets 12 --json
 toris-asset-doctor scan "My Game/Sprites" --min-assets 12 --max-assets 12 --json
@@ -92,7 +93,9 @@ toris-asset-doctor scan "My Game/Icons" --min-edge-pixels 128
 toris-asset-doctor --help
 ```
 
-The normal output is for people; for the default PNG-only scan, `--json` produces a machine-readable report (schema version 1) containing the scan's completeness flag, entry count, asset inventory and findings. Redirect it to a report file only if you choose to do so. For compact CI logs, use `--summary` instead of the default detailed text. It reports the selected formats, scanned entry and metadata record counts, completeness, and finding counts grouped by severity and code (highest count first, then code). Findings are records, not unique files. Paths and messages are omitted; rerun without `--summary` for details. An incomplete scan summarizes only the observed subset and still exits 2. Fatal root errors use the same diagnostic as detailed text. Choose one of `--summary`, `--json`, or `--html`; they cannot be combined.
+The normal output is for people; for the default PNG-only scan, `--json` produces a machine-readable report (schema version 1) containing the scan's completeness flag, entry count, asset inventory and findings. Redirect it to a report file only if you choose to do so. For compact CI logs, use `--summary` instead of the default detailed text. It reports the selected formats, scanned entry and metadata record counts, completeness, and finding counts grouped by severity and code (highest count first, then code). Findings are records, not unique files. Paths and messages are omitted; rerun without `--summary` for details. An incomplete scan summarizes only the observed subset and still exits 2. Fatal root errors use the same diagnostic as detailed text. Choose one of `--summary`, `--dimensions`, `--json`, or `--html`; they cannot be combined.
+
+To spot inconsistent sprite, icon or texture sizes, use `--dimensions`. It reports the number of successfully inventoried images per selected format, then counts grouped by exact encoded width, height and format. Groups are ordered by count (largest first), then PNG, JPEG, WebP, then numeric width and height. Invalid or unsupported metadata is not counted; the finding totals and exit codes remain unchanged. An incomplete scan reports only its observed subset. JPEG and WebP dimensions are encoded, not EXIF-oriented; animated WebP is not counted. Paths are omitted for compactness; rerun without `--dimensions` for findings or with `--json` for individual image dimensions. This is a direct CLI report mode; the example project manifest and composite action still support summary, JSON and HTML reports.
 
 | Exit code | Meaning |
 | --- | --- |

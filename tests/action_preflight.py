@@ -66,6 +66,9 @@ def run_wrapper_cases():
             ("mixed formats", "json", "false", ["--webp", "--min-assets", "2", "--power-of-two"], 0),
             (literal_root, "json", "false", ["--max-entries", "1", "--min-assets", "1"], 2),
             (literal_root, "summary", "true", ["--html"], 2),
+            # Direct CLI dimensions reports are not action report formats.
+            (literal_root, "summary", "true", ["--dimensions"], 2),
+            (literal_root, "dimensions", "true", [], 2),
             (literal_root, "invalid", "true", [], 2),
             (literal_root, "summary", "invalid", [], 2),
             ("", "summary", "true", [], 2),
@@ -79,9 +82,14 @@ def run_wrapper_cases():
                        ASSET_DOCTOR_REQUIRE=required, ASSET_DOCTOR_OPTIONS="\n".join(options))
             if os.name == "nt":
                 env["RUNNER_OS"] = "Windows"
+            before_temp = set(temp.iterdir())
             proc = subprocess.run(["bash", str(ACTION / "preflight.sh")], cwd=workspace, env=env,
                                   capture_output=True, check=False)
             assert proc.returncode == 0, (i, proc.returncode, proc.stderr)
+            if "--dimensions" in options or fmt == "dimensions":
+                # Fail before building/running the scanner or creating reports.
+                assert set(temp.iterdir()) == before_temp
+                assert b"report-format" in proc.stderr
             outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
             assert outputs["exit-code"] == str(expected), (i, outputs, proc.stderr)
             if i < 15:

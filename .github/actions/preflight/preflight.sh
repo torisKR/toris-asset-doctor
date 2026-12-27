@@ -32,7 +32,7 @@ while IFS= read -r arg; do
     arg="${arg%$'\r'}"
     [[ -n "$arg" ]] || continue
     case "$arg" in
-        --|--help|-h|--version|-V|--json|--html|--summary|--require-assets)
+        --|--help|-h|--version|-V|--json|--html|--summary|--dimensions|--require-assets)
             fail 'scan-options cannot set the root, help/version, report-format or require-assets.'
             ;;
     esac
