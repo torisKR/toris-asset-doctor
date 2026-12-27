@@ -436,6 +436,9 @@ fn configured_settings(
             format_args!("{}x{}", value.width, value.height),
         )?;
     }
+    if budgets.power_of_two {
+        setting(out, "--power-of-two", "Enabled")?;
+    }
     if require_assets {
         setting(out, "--require-assets", "Enabled")?;
     }

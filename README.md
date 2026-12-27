@@ -84,6 +84,7 @@ toris-asset-doctor scan "My Game/Assets" --max-entries 5000 --max-depth 16
 toris-asset-doctor scan "My Game/Sprite Sheets" --dimension-multiple 16x8
 toris-asset-doctor scan "My Game/Backgrounds" --aspect-ratio 16:9 --webp
 toris-asset-doctor scan "My Game/Tiles" --exact-dimensions 64x32 --require-assets
+toris-asset-doctor scan "My Game/Textures" --power-of-two --webp
 toris-asset-doctor scan "My Game/Textures" --max-total-image-pixels 104857600 --webp
 toris-asset-doctor scan "My Game/Icons" --min-edge-pixels 128
 toris-asset-doctor --help

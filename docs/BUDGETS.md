@@ -219,6 +219,32 @@ remains exit 2 and may report mismatches for observed records; the
 complete-only presence and total-byte rules are unchanged. No assets
 are modified.
 
+## Optional power-of-two encoded sides
+
+For a folder of textures intended to follow a power-of-two size policy, opt
+into `--power-of-two` (no value required):
+
+```sh
+toris-asset-doctor scan "My Game/Textures" --power-of-two --webp --require-assets --html > texture-report.html
+```
+
+Both encoded axes must independently be powers of two: 1, 2, 4, 8, 16,
+32, and so on. Rectangular 256 × 512 and 1 × 64 images pass; 192 × 512
+and 256 × 300 do not. A mismatch on one or both axes adds exactly one
+`PNG_DIMENSION_NOT_POWER_OF_TWO`, `JPEG_DIMENSION_NOT_POWER_OF_TWO`, or
+`WEBP_DIMENSION_NOT_POWER_OF_TWO` warning per successfully read selected
+image. With no `--power-of-two`, this rule is off and existing reports
+are unchanged. The HTML settings panel lists the enabled flag.
+
+This rule is independent of alignment, aspect ratio, exact size and all
+size budgets. For example, 96 × 64 passes 16x16 alignment but not this
+power-of-two rule. Some valid assets are intentionally non-power-of-two;
+use this flag only for folders where your project requires it. This is
+not a claim about GPU or engine compatibility, texture sampling, mipmaps,
+compression, EXIF-oriented dimensions or decoded pixels. The report
+schema is unchanged; partial scans may warn on observed records but
+still exit 2. Complete-only presence and total-budget checks are unchanged.
+
 These are **review thresholds**, not engine limits, platform certification,
 decoded-pixel or GPU-memory estimates. JPEG dimensions are encoded, not
 EXIF-oriented. File bytes are metadata from disk, not installed size;
@@ -228,5 +254,5 @@ texture format, mipmaps, or actual runtime memory usage.
 Exit codes are unchanged: 0 = completed without findings (possibly an empty
 inventory), 1 = completed with findings, 2 = invalid or incomplete scan.
 A higher threshold never turns an incomplete scan into success. Invalid
-or repeated budget/alignment/ratio/exact-dimension options fail with exit 2 before scanning, even with
+or repeated budget/alignment/ratio/exact-dimension/power-of-two options fail with exit 2 before scanning, even with
 `--json`. See the [build input guide](BUILD_INPUTS.md) for a CI workflow.
