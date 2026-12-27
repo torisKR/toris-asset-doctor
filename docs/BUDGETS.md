@@ -68,6 +68,39 @@ GPU memory or importer compatibility. A partial scan can report small
 observed images, but it remains incomplete (exit 2), and complete-only
 inventory/aggregate rules remain unchanged. JSON schema is unchanged.
 
+## Optional minimum inventory count
+
+For a required input folder expected to contain at least a known number of
+images, choose `--min-assets N` instead of `--require-assets`. This can catch
+accidentally omitted export files before an app or game build, even when its
+asset folder is not empty:
+
+```sh
+toris-asset-doctor scan "My Game/Sprites" --min-assets 12 --webp --json
+```
+
+N is a positive ASCII decimal integer from 1 to 20000 and cannot exceed the
+effective `--max-entries` limit. The minimum counts successfully inventoried
+metadata records from all selected image formats together (PNG by default,
+plus JPEG and/or static WebP if opted in). Each selected successful path is
+one record; identical contents at different paths still count separately.
+Unselected formats, skipped entries and malformed headers without metadata
+do not count. A completed scan with fewer than N records adds one
+`ASSET_INVENTORY_SMALL` warning at the scan root, including the observed count,
+selected scope and minimum. Equality passes this rule; other findings still
+apply. This checks the count, not whether particular assets are present or
+complete images decode successfully.
+
+`--min-assets` and `--require-assets` cannot be combined, even when N is 1.
+The earlier flag retains its `ASSET_INVENTORY_EMPTY` finding for empty
+completed inventories. Both rules are off by default. A repeated option,
+invalid threshold, impossible minimum above the entry cap, or combination
+with `--require-assets` is invalid usage (exit 2 before scanning). A partial
+scan cannot establish the total inventory size, so it stays exit 2 with no
+minimum-count finding, regardless of its observed subtotal. HTML reports
+list the configured minimum beside the usual observed metadata count;
+JSON schema and default reports are unchanged.
+
 ## Optional complete-inventory file-byte budget
 
 For a project asset folder, review the sum of on-disk bytes of successfully

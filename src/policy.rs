@@ -48,6 +48,7 @@ pub struct Budgets {
     pub max_image_pixels: Option<u64>,
     pub max_total_file_bytes: Option<u64>,
     pub max_total_image_pixels: Option<u64>,
+    pub min_assets: Option<usize>,
     pub dimension_multiple: Option<DimensionMultiple>,
     pub aspect_ratio: Option<AspectRatio>,
     pub exact_dimensions: Option<ExactDimensions>,
@@ -63,6 +64,7 @@ impl Default for Budgets {
             max_image_pixels: None,
             max_total_file_bytes: None,
             max_total_image_pixels: None,
+            min_assets: None,
             dimension_multiple: None,
             aspect_ratio: None,
             exact_dimensions: None,
@@ -126,6 +128,22 @@ pub fn evaluate_total_image_pixels(report: &ScanReport, budgets: &Budgets) -> Op
         "ASSET_TOTAL_IMAGE_PIXELS_LARGE",
         "",
         format!("Inventoried {scope} dimensions total {total} encoded pixels, above the project budget of {maximum} encoded pixels. Review the selected assets; this is not decoded or GPU memory."),
+    ))
+}
+
+/// A minimum inventory count is meaningful only after a completed scan.
+/// Each successful selected metadata record counts once per path.
+pub fn evaluate_min_assets(report: &ScanReport, budgets: &Budgets) -> Option<Issue> {
+    let minimum = budgets.min_assets?;
+    let count = report.assets.len();
+    if !report.complete || count >= minimum {
+        return None;
+    }
+    let scope = report.scope();
+    Some(Issue::warning(
+        "ASSET_INVENTORY_SMALL",
+        "",
+        format!("Inventoried {count} {scope} metadata record(s), below the project minimum of {minimum}. Check the asset folder and selected formats; review any header or path findings."),
     ))
 }
 
@@ -450,6 +468,41 @@ mod tests {
         assert!(ratio(u32::MAX, u32::MAX - 1).matches(u32::MAX, u32::MAX - 1));
         assert!(!ratio(u32::MAX, u32::MAX - 1).matches(u32::MAX - 1, u32::MAX - 2));
         assert!(ratio(u32::MAX, u32::MAX).matches(1, 1));
+    }
+
+    #[test]
+    fn minimum_inventory_counts_successful_paths_only_when_complete() {
+        let budgets = Budgets {
+            min_assets: Some(2),
+            ..Budgets::default()
+        };
+        let mut report = ScanReport {
+            include_jpeg: true,
+            include_webp: true,
+            ..ScanReport::default()
+        };
+        let issue = evaluate_min_assets(&report, &budgets).unwrap();
+        assert_eq!(
+            (issue.code, issue.path.as_str(), issue.severity),
+            ("ASSET_INVENTORY_SMALL", "", Severity::Warning)
+        );
+        assert!(issue.message.contains(
+            "Inventoried 0 PNG/JPEG/WebP metadata record(s), below the project minimum of 2."
+        ));
+        report.assets.push(asset("a.png", 16, 32, 64));
+        assert!(evaluate_min_assets(&report, &budgets)
+            .unwrap()
+            .message
+            .contains("Inventoried 1"));
+        report.complete = false;
+        assert!(evaluate_min_assets(&report, &budgets).is_none());
+        report.complete = true;
+        report.assets.push(asset("b.png", 16, 32, 64));
+        assert!(evaluate_min_assets(&report, &budgets).is_none());
+        report.assets.push(asset("c.png", 16, 32, 64));
+        assert!(evaluate_min_assets(&report, &budgets).is_none());
+        report.assets.clear();
+        assert!(evaluate_min_assets(&report, &Budgets::default()).is_none());
     }
 
     #[test]
