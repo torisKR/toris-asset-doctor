@@ -18,6 +18,7 @@ FLAG_OPTIONS = {"--jpeg", "--webp", "--power-of-two"}
 VALUE_OPTIONS = {
     "--max-entries": None,
     "--min-assets": None,
+    "--max-assets": None,
     "--max-depth": None,
     "--max-edge-pixels": None,
     "--min-edge-pixels": None,
@@ -171,7 +172,12 @@ def json_matches_status(path, code, job):
             # zeroes before converting, to preserve the scanner's syntax.
             value = job["options"][job["options"].index("--min-assets") + 1]
             minimum = int(value.lstrip("0"))
-        return report["complete"] and not report["issues"] and len(report["assets"]) >= minimum
+        count = len(report["assets"])
+        if "--max-assets" in job["options"]:
+            value = job["options"][job["options"].index("--max-assets") + 1]
+            if count > int(value.lstrip("0")):
+                return False
+        return report["complete"] and not report["issues"] and count >= minimum
     if code == 1:
         return report["complete"] and bool(report["issues"])
     return code == 2 and not report["complete"]

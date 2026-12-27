@@ -394,6 +394,12 @@ fn configured_settings(
                 " The minimum inventory count also requires a completed scan."
             )?;
         }
+        if budgets.max_assets.is_some() {
+            write!(
+                out,
+                " The maximum inventory count also requires a completed scan."
+            )?;
+        }
         if budgets.max_total_image_pixels.is_some() {
             write!(
                 out,
@@ -447,6 +453,9 @@ fn configured_settings(
     }
     if let Some(value) = budgets.min_assets {
         setting(out, "--min-assets", value)?;
+    }
+    if let Some(value) = budgets.max_assets {
+        setting(out, "--max-assets", value)?;
     }
     if require_assets {
         setting(out, "--require-assets", "Enabled")?;
