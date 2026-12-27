@@ -34,73 +34,109 @@ selected format satisfies it; use a PNG-only scan when a PNG is
 specifically required. This is a metadata
 presence check, not complete image validation.
 
-The example below uses Python 3's standard library to scan two roots that
-are both expected to contain PNGs. Save it as `preflight_inputs.py`, replace
-the paths with your build's actual directories, and run
-`python3 preflight_inputs.py` from your project checkout. This script is optional;
-the Asset Doctor CLI itself does not require Python.
+## Run a multi-root gate from one project manifest
 
-Keep the report directory outside every scanned tree. The example creates
-a fresh directory so that reruns cannot silently reuse old reports. Use a
-different report directory for each run, or move the old reports aside first.
+The optional [preflight runner](../examples/ci/preflight_inputs.py) uses only
+Python 3's standard library. It invokes the installed or source-built scanner
+once for each explicitly configured root, with independent format and budget
+settings, and keeps a report for every attempted input. The Asset Doctor CLI
+itself does not require Python.
 
-```python
-import json
-from pathlib import Path
-import subprocess
-import sys
+Try the included [synthetic demo manifest](../examples/ci/preflight-demo.json)
+from the Asset Doctor source checkout:
 
-def scan_required_pngs(root, destination):
-    try:
-        with destination.open("wb") as output:
-            code = subprocess.run(
-                ["toris-asset-doctor", "scan", "--json", "--", root],
-                stdout=output,
-                check=False,
-            ).returncode
-        if code not in (0, 1):
-            print(f"{root}: scan failed (exit {code})", file=sys.stderr)
-            return 2
-        report = json.loads(destination.read_text(encoding="utf-8"))
-        if not (
-            isinstance(report, dict)
-            and report.get("complete") is True
-            and isinstance(report.get("assets"), list)
-            and report["assets"]
-        ):
-            print(f"{root}: expected a complete, nonempty PNG inventory",
-                  file=sys.stderr)
-            return 2
-        return code
-    except (OSError, ValueError) as error:
-        print(f"{root}: could not obtain a JSON report: {error}",
-              file=sys.stderr)
-        return 2
-
-reports = Path("asset-reports")
-try:
-    reports.mkdir()
-except OSError as error:
-    print(f"Could not create report directory: {error}", file=sys.stderr)
-    sys.exit(2)
-
-status = 0
-for root, filename in [
-    ("app/assets", "app.json"),
-    ("shared/art", "shared.json"),
-]:
-    status = max(status, scan_required_pngs(root, reports / filename))
-
-sys.exit(status)
+```sh
+cargo build --release --locked --offline
+python3 examples/ci/preflight_inputs.py --manifest examples/ci/preflight-demo.json --doctor target/release/toris-asset-doctor --reports-dir ../asset-demo-reports
 ```
 
-Exit **0** means both expected roots produced complete, nonempty inventories
-without findings; **1** means findings were present; **2** takes priority over
-1 and means a scan or the report check failed. The wrapper also returns 2 for
-an empty inventory, an unexpected CLI exit, or an unreadable or invalid report.
-The second root is still attempted if the first root fails. Keep both output
-files for debugging (a command that could not run may leave an empty report).
-Both nonzero exit codes fail the CI gate.
+On Windows, use `python` and `target/release/toris-asset-doctor.exe`. The demo
+intentionally exits **1**: `tiles` is clean and `backgrounds` has an oversized
+PNG. Its fresh output directory contains `root-tiles.json`,
+`root-backgrounds.html` and the aggregate `results.json` index.
+
+For your own project, copy the script and adapt the JSON manifest to the actual
+build inputs, for example:
+
+```json
+{
+  "schema_version": 1,
+  "roots": [
+    {
+      "id": "app-assets",
+      "root": "app/assets",
+      "options": ["--jpeg", "--webp", "--max-edge-pixels", "2048"]
+    },
+    {
+      "id": "shared-art",
+      "root": "shared/art",
+      "report_format": "summary",
+      "require_assets": false,
+      "options": ["--min-assets", "12", "--power-of-two"]
+    }
+  ]
+}
+```
+
+Run the script from the caller project's checkout. `root` is relative to that
+working directory, **not** the manifest's location, or can be a native local
+absolute path. Use a trusted local manifest and a trusted Asset Doctor binary
+(`--doctor` defaults to `toris-asset-doctor` on `PATH`; a Windows binary must
+be an `.exe`). The script validates the manifest before creating outputs.
+
+| Root field | Meaning |
+| --- | --- |
+| `id` | Required ASCII label, 1–64 letters/digits/underscores/dashes, starting with a letter/digit; unique ignoring ASCII case. |
+| `root` | Required ordinary local directory path, passed literally to the scanner. |
+| `report_format` | `json` (default), `html` or `summary`. |
+| `require_assets` | `true` by default, or `false` for an intentionally empty input or when using `--min-assets`. |
+| `options` | Array of literal scan arguments (default `[]`). Each flag and its value is a separate string. |
+
+Options accept the documented format selectors `--jpeg`, `--webp` and the
+numeric scan, budget and alignment options from this source revision. The
+example rejects unknown or repeated flags, malformed option values, extra
+roots, `--`, help/version and output/presence selectors; use the manifest
+fields instead. The scanner still validates ranges and policy interactions.
+`--power-of-two` is a valueless flag. For a minimum count greater than or
+equal to one, choose `--min-assets N` with explicit `"require_assets": false`.
+Omitting that field or leaving it true combines incompatible presence flags;
+the scanner rejects that root with exit 2, without silently disabling either
+policy. `--min-assets` also cannot exceed the effective `--max-entries`.
+No shell is used to invoke the scanner. See the [budget guide](BUDGETS.md).
+
+### Reports and exit status
+
+`--reports-dir` must be a **new directory with an existing parent**, outside
+all scan trees. Use a different report directory for each run. The script
+checks canonical paths in both directions before creating output; it also
+conservatively refuses possible case or normalization aliases. Do not use it
+as a sandbox for directory trees being changed while a scan is in progress.
+
+Once the manifest and output location are valid, every root is attempted even
+when a previous scan has findings or fails. Each per-root report preserves the
+scanner's stdout bytes (a failure may leave an empty or partial file). The
+`results.json` index contains the aggregate `exit_code` and an ordered `roots`
+array with each ID, input path, report format, effective `exit_code`, actual
+`scanner_exit_code` (or `null` if unavailable), relative report filename (or
+`null` if it could not be created), and `report_bytes` (or `null` if unknown).
+`json_matches_status` is true if a nonempty JSON report passed the expected
+schema/completeness/status checks (including a configured minimum inventory
+for successful JSON scans), false if checked but invalid, and `null`
+if not checked (including HTML and summary reports). This is a consistency
+check, not full image or JSON asset-schema validation.
+
+- **0**: all roots completed without findings.
+- **1**: all roots completed, but one or more had findings (including a
+  required empty inventory).
+- **2**: an incomplete scan, usage/setup error, or failed report check. An
+  unexpected scanner exit, missing output after a success, or inconsistent
+  JSON also fails with 2, which takes precedence over 1 and 0.
+
+Both nonzero codes fail the CI gate. The final `results.json` is written only
+after all roots are attempted. If it is absent or unreadable, treat the
+wrapper result as invalid, not a successful scan; the individual reports may
+still be useful for debugging. Keep the whole report directory as a CI
+artifact if desired. No files are uploaded or assets modified by the script.
 
 Paths in each report are relative to that root. Collisions that arise only
 when combining roots are not detected, and these scans do not establish
