@@ -55,6 +55,7 @@ and path restrictions apply.
 | `WEBP_FILE_LARGE` | Observed on-disk file length exceeds the selected file-byte budget. |
 | `WEBP_PIXEL_COUNT_LARGE` | Encoded width × height exceeds an optional pixel-count budget. |
 | `WEBP_DIMENSION_MISALIGNED` | Encoded dimensions have a remainder against the optional rectangular alignment rule. |
+| `WEBP_ASPECT_RATIO_MISMATCH` | Encoded dimensions do not match the optional exact width-to-height ratio. |
 | `WEBP_PATH_CASE_COLLISION` | Distinct observed WebP relative paths match after ASCII case folding. |
 | `WEBP_PATH_WINDOWS_INCOMPATIBLE` | Literal relative WebP name is incompatible with ordinary Windows naming, or extension would become WebP only after trailing dot/space trimming. |
 

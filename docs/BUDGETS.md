@@ -91,6 +91,37 @@ alignment requirement. This is a simple encoded-dimension divisibility
 check for a grid without margins/gutters, not proof of correct sprite
 positions, texture compression, engine import, animation or GPU support.
 
+## Optional encoded aspect ratio
+
+For an icon folder that should be square or a background folder that
+should use a specific width-to-height ratio, select the expected ratio:
+
+```sh
+toris-asset-doctor scan "My Game/Backgrounds" --webp --jpeg --aspect-ratio 16:9 --json
+```
+
+`--aspect-ratio WIDTH:HEIGHT` accepts two positive decimal integers
+from 1 to 4294967295 separated by a colon. Signs, suffixes, decimals,
+spaces, or extra separators are invalid. Terms need not be reduced:
+16:9 and 32:18 express the same rule. An encoded 16 × 9, 320 × 180
+or 1280 × 720 image passes; a 32 × 9 or 9 × 16 image does not.
+
+This rule compares exact integer cross-products (no floating-point
+tolerance) on each successfully inventoried PNG, JPEG or static WebP.
+A mismatch adds one `PNG_ASPECT_RATIO_MISMATCH`,
+`JPEG_ASPECT_RATIO_MISMATCH` or `WEBP_ASPECT_RATIO_MISMATCH` warning
+with the encoded dimensions and requested ratio. This option is off
+by default; select only folders expected to follow the rule.
+
+Aspect ratio and `--dimension-multiple` are independent. Divisibility
+by 16 on width and 9 on height does not imply a 16:9 ratio (32 × 9
+passes alignment, not ratio). This is not an EXIF-oriented display
+ratio, visual crop/safe-area review, animation frame layout, GPU or
+importer limit. The report schema is unchanged. An incomplete scan
+may still report mismatches for its observed metadata records but
+remains exit 2; whole-inventory presence and aggregate policies retain
+their existing complete-only behavior.
+
 These are **review thresholds**, not engine limits, platform certification,
 decoded-pixel or GPU-memory estimates. JPEG dimensions are encoded, not
 EXIF-oriented. File bytes are metadata from disk, not installed size;
@@ -100,5 +131,5 @@ texture format, mipmaps, or actual runtime memory usage.
 Exit codes are unchanged: 0 = completed without findings (possibly an empty
 inventory), 1 = completed with findings, 2 = invalid or incomplete scan.
 A higher threshold never turns an incomplete scan into success. Invalid
-or repeated budget/alignment options fail with exit 2 before scanning, even with
+or repeated budget/alignment/ratio options fail with exit 2 before scanning, even with
 `--json`. See the [build input guide](BUILD_INPUTS.md) for a CI workflow.

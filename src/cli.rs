@@ -1,6 +1,6 @@
 //! Offline terminal interface. Parsing is independent of filesystem access.
 use crate::model::{Issue, Limits, ScanReport, Severity, MAX_DEPTH, MAX_ENTRIES};
-use crate::policy::{Budgets, DimensionMultiple};
+use crate::policy::{AspectRatio, Budgets, DimensionMultiple};
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::num::NonZeroU32;
@@ -23,6 +23,7 @@ Examples:
   toris-asset-doctor scan ./assets --webp --json
   toris-asset-doctor scan ./assets --max-edge-pixels 2048 --max-file-bytes 2097152
   toris-asset-doctor scan ./sprites --dimension-multiple 16x8
+  toris-asset-doctor scan ./backgrounds --aspect-ratio 16:9
   toris-asset-doctor scan ./assets --jpeg --max-total-file-bytes 52428800
 
 Options:
@@ -38,6 +39,7 @@ Options:
   --max-image-pixels N Review images over N encoded pixels (off by default).
   --max-total-file-bytes N Review completed inventory totals over N on-disk bytes (opt-in).
   --dimension-multiple WxH Review encoded dimensions not divisible by W and H (opt-in).
+  --aspect-ratio W:H Review encoded width:height ratios different from W:H (opt-in).
   -h, --help         Show this help.
   -V, --version      Show the version.
   --                 Treat the following argument as a literal path.
@@ -48,6 +50,7 @@ Exit codes: 0 = complete, no findings; 1 = complete, findings present;
 Budget thresholds are positive decimal integers; edge values fit in u32,
 byte and pixel-count values fit in u64. Equality is allowed. See docs/BUDGETS.md.
 Dimension multiples use two positive decimal u32 values separated by lowercase x.
+Aspect ratios use two positive decimal u32 values separated by a colon.
 
 ROOT defaults to the current folder. Use ./scan or -- scan for a folder named
 scan, or ./--name for a folder whose name begins with '-'.
@@ -114,7 +117,7 @@ fn budget_value(value: Option<OsString>, flag: &str, maximum: u64) -> Result<u64
         .ok_or_else(error)
 }
 
-fn dimension_multiple_value(value: Option<OsString>) -> Result<DimensionMultiple, String> {
+fn positive_pair(value: Option<OsString>, separator: char) -> Option<(NonZeroU32, NonZeroU32)> {
     let parse_side = |side: &str| {
         if side.is_empty() || !side.bytes().all(|b| b.is_ascii_digit()) {
             return None;
@@ -124,14 +127,20 @@ fn dimension_multiple_value(value: Option<OsString>) -> Result<DimensionMultiple
     value
         .as_deref()
         .and_then(|s| s.to_str())
-        .and_then(|s| s.split_once('x'))
-        .and_then(|(w, h)| {
-            Some(DimensionMultiple {
-                width: parse_side(w)?,
-                height: parse_side(h)?,
-            })
-        })
+        .and_then(|s| s.split_once(separator))
+        .and_then(|(w, h)| Some((parse_side(w)?, parse_side(h)?)))
+}
+
+fn dimension_multiple_value(value: Option<OsString>) -> Result<DimensionMultiple, String> {
+    positive_pair(value, 'x')
+        .map(|(width, height)| DimensionMultiple { width, height })
         .ok_or_else(|| usage_error("--dimension-multiple needs WIDTHxHEIGHT with positive decimal integers from 1 to 4294967295."))
+}
+
+fn aspect_ratio_value(value: Option<OsString>) -> Result<AspectRatio, String> {
+    positive_pair(value, ':')
+        .map(|(width, height)| AspectRatio { width, height })
+        .ok_or_else(|| usage_error("--aspect-ratio needs WIDTH:HEIGHT with positive decimal integers from 1 to 4294967295."))
 }
 
 fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
@@ -165,6 +174,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
     let mut pixel_budget = None;
     let mut total_file_budget = None;
     let mut dimension_multiple = None;
+    let mut aspect_ratio = None;
     let mut seen_entries = false;
     let mut seen_depth = false;
     let mut literal = false;
@@ -242,6 +252,10 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
                     dimension_multiple = Some(dimension_multiple_value(args.next())?);
                     continue;
                 }
+                Some("--aspect-ratio") if aspect_ratio.is_none() => {
+                    aspect_ratio = Some(aspect_ratio_value(args.next())?);
+                    continue;
+                }
                 Some(
                     "--json"
                     | "--html"
@@ -254,7 +268,8 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
                     | "--max-file-bytes"
                     | "--max-image-pixels"
                     | "--max-total-file-bytes"
-                    | "--dimension-multiple",
+                    | "--dimension-multiple"
+                    | "--aspect-ratio",
                 ) => {
                     return Err(usage_error("Duplicate option."));
                 }
@@ -288,6 +303,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
             max_image_pixels: pixel_budget,
             max_total_file_bytes: total_file_budget,
             dimension_multiple,
+            aspect_ratio,
         },
         flags,
     })
