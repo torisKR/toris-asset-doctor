@@ -70,6 +70,13 @@ findings, and scan-root findings are included. Incomplete scans summarize
 only the observed subset. No detail rows are hidden, reordered, or changed by
 this summary; the original path-ordered groups remain below it.
 
+The **Finding codes** summary link appears only in reports with findings.
+It jumps directly to the code-summary heading, bypassing the metadata cards
+and focusing that heading. Tab moves on to the first details control; Shift+Tab
+returns to the link. The existing error, warning and inventory links retain
+their order and behavior. The extra navigation link is omitted in print;
+the code totals themselves remain visible.
+
 Each expanded findings group or metadata inventory with at least 20 rows
 has a **Back to report summary** link after its last row. It returns to the
 report title and focus; press Tab to reach the section links again. Short

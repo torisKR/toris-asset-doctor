@@ -44,8 +44,8 @@ h2{font-size:1.25rem;line-height:1.35}
 .section-return{padding:12px 14px}
 .jump a,.section-return a{color:var(--teal);font-weight:700;text-decoration:none;border:1px solid var(--line);padding:9px 12px;min-height:44px;display:inline-flex;align-items:center;border-radius:6px}
 .jump a:hover,.section-return a:hover{background:#e6f2f1;text-decoration:underline}
-a:focus-visible,summary:focus-visible,#report-title:focus{outline:3px solid #1f5bbb;outline-offset:3px}
-section[id],details[id],#report-title{scroll-margin-top:12px}
+a:focus-visible,summary:focus-visible,#report-title:focus,#finding-code-title:focus{outline:3px solid #1f5bbb;outline-offset:3px}
+section[id],details[id],#report-title,#finding-code-title{scroll-margin-top:12px}
 .panel>.hint{margin-top:5px}
 .group,.inventory-details,.rank-details{border:1px solid var(--line);border-radius:8px;margin-top:12px}
 summary{cursor:pointer;font-weight:730;padding:10px 12px;min-height:44px;overflow-wrap:anywhere}
@@ -90,7 +90,7 @@ th,td{text-align:left;vertical-align:top;padding:8px;border-bottom:1px solid var
 th{color:var(--muted);font-size:.84rem}.metadata-value,th:last-child{text-align:right}
 .metadata-value span{display:block}.byte-size{color:var(--muted)}tbody tr:last-child td{border-bottom:0}
 .notes{font-size:.88rem}
-@media print{.section-return{display:none}#report-title:focus{outline:none}}
+@media print{.section-return,.jump .finding-code-jump{display:none}#report-title:focus,#finding-code-title:focus{outline:none}}
 @media(max-width:640px){.rank-grid{grid-template-columns:minmax(0,1fr);gap:8px;padding:8px}}
 @media(max-width:470px){.metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.hero,.panel,.notes{border-radius:8px}.jump a{flex:1 1 104px;justify-content:center}.inventory-content{padding:0 4px}th,td{padding:7px 4px;font-size:.82rem}col.metadata{width:46%}}
 @media screen and (prefers-color-scheme:dark){
@@ -98,7 +98,7 @@ th{color:var(--muted);font-size:.84rem}.metadata-value,th:last-child{text-align:
 .status.pass{background:#183d33;color:#8ce0b5}.status.empty,.badge{background:#24404a}
 .status.warning,.badge.warning{background:#462f16}.status.error,.badge.error{background:#4a232a}
 .jump a:hover,.section-return a:hover,summary:hover{background:#203b40}
-a:focus-visible,summary:focus-visible,#report-title:focus{outline-color:#8fbeff}
+a:focus-visible,summary:focus-visible,#report-title:focus,#finding-code-title:focus{outline-color:#8fbeff}
 }
 </style></head><body><main>
 <header class="hero" aria-labelledby="report-title">
@@ -335,7 +335,7 @@ fn finding_code_summary(out: &mut impl Write, report: &ScanReport) -> io::Result
     }
     writeln!(
         out,
-        r#"<section class="finding-code-summary" aria-labelledby="finding-code-title" aria-describedby="finding-code-hint"><h3 id="finding-code-title">Observed findings by code</h3><div class="finding-code-grid">"#
+        r#"<section class="finding-code-summary" aria-labelledby="finding-code-title" aria-describedby="finding-code-hint"><h3 id="finding-code-title" tabindex="-1">Observed findings by code</h3><div class="finding-code-grid">"#
     )?;
     for (severity, label) in [(Severity::Error, "Errors"), (Severity::Warning, "Warnings")] {
         let counts = finding_code_counts(&report.issues, severity);
@@ -607,9 +607,16 @@ pub(crate) fn write_html(out: &mut impl Write, report: &ScanReport) -> io::Resul
     )?;
     write!(
         out,
-        r##"</dl><nav class="jump" aria-label="Report sections"><a href="#error-findings">Errors ({errors})</a><a href="#warning-findings">Warnings ({warnings})</a><a href="#inventory">{scope} inventory ({})</a></nav>"##,
+        r##"</dl><nav class="jump" aria-label="Report sections"><a href="#error-findings">Errors ({errors})</a><a href="#warning-findings">Warnings ({warnings})</a><a href="#inventory">{scope} inventory ({})</a>"##,
         report.assets.len()
     )?;
+    if !report.issues.is_empty() {
+        write!(
+            out,
+            r##"<a class="finding-code-jump" href="#finding-code-title">Finding codes</a>"##
+        )?;
+    }
+    write!(out, "</nav>")?;
     format_summary(out, report)?;
     writeln!(out, "</header>")?;
     writeln!(

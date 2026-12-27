@@ -2,8 +2,11 @@
 
 After cargo build --release:
     python tests/html_finding_codes.py --chromium-executable /path/to/chromium
-Optional --baseline verifies text/JSON byte parity and HTML with only this
-additive summary section and CSS removed.
+Optional --baseline verifies text/JSON byte parity and HTML with the
+additive finding-code summary and its navigation removed. Optional
+--navigation-baseline checks the immediate pre-navigation CLI (including
+minimum-edge support), removing only the new link, heading focus attribute
+and associated CSS. The historical --baseline retains the original 12 cases.
 """
 import argparse
 from collections import Counter
@@ -14,13 +17,15 @@ import tempfile
 
 from playwright.sync_api import expect, sync_playwright
 
-from html_appearance import CONTRAST_JS, assert_palette, keyboard_and_hover
+from html_appearance import (
+    CONTRAST_JS, assert_focus, assert_palette, computed_style, keyboard_and_hover,
+)
 from html_format_summary import assert_totals, text_result
 from html_report import assert_rankings, display_path, fixtures, run, snapshot
 from webp_contract import fixtures as webp_fixtures
 
 
-def cases(base):
+def cases(base, *, include_min_edge=True):
     basic = base / "basic"
     basic.mkdir()
     selected = [
@@ -40,7 +45,38 @@ def cases(base):
         or name == "empty" and "--require-assets" in flags
     )
     assert len(selected) == 12, selected
+    if include_min_edge:
+        selected.extend([
+            ("webp/one", ["--webp", "--min-edge-pixels", "16"], 0,
+             "PASS · no findings (exit 0)"),
+            ("webp/catalog", ["--webp", "--jpeg", "--min-edge-pixels", "16",
+                              "--aspect-ratio", "16:9", "--max-total-file-bytes", "1",
+                              "--require-assets"], 1,
+             "FINDINGS · review required (exit 1)"),
+            ("webp/partial", ["--webp", "--jpeg", "--max-entries", "2",
+                              "--min-edge-pixels", "32", "--require-assets",
+                              "--max-total-file-bytes", "1"], 2,
+             "INCOMPLETE · scan could not finish (exit 2)"),
+        ])
+    assert len(selected) == (15 if include_min_edge else 12), selected
     return selected
+
+
+def remove_navigation(html):
+    # Exact inverse of the additive navigation change, including only
+    # the heading-specific focus and print/scroll CSS. No general parsing
+    # or removal of existing HTML, controls, or finding data.
+    for new, previous, expected in (
+        (b",#finding-code-title:focus{", b"{", 3),
+        (b",#finding-code-title{scroll-margin-top:", b"{scroll-margin-top:", 1),
+        (b",.jump .finding-code-jump{display:none}", b"{display:none}", 1),
+    ):
+        assert html.count(new) == expected, new
+        html = html.replace(new, previous)
+    link = b'<a class="finding-code-jump" href="#finding-code-title">Finding codes</a>'
+    target = b'id="finding-code-title" tabindex="-1"'
+    assert html.count(link) == html.count(target) <= 1
+    return html.replace(link, b"").replace(target, b'id="finding-code-title"')
 
 
 def remove_summary(html):
@@ -138,7 +174,11 @@ def assert_breakdown(page, report):
     group = page.locator("#error-findings").bounding_box()
     assert bounds and group and bounds["y"] + bounds["height"] <= group["y"]
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-    expect(region.locator("a, button, input, summary, [tabindex]")).to_have_count(0)
+    # No sequential tab stops are introduced inside the summary. Only the
+    # heading is a native fragment focus destination, not a tabbable control.
+    expect(region.locator("a, button, input, summary")).to_have_count(0)
+    expect(region.locator("[tabindex]")).to_have_count(1)
+    expect(region.locator("#finding-code-title")).to_have_attribute("tabindex", "-1")
     ratios = page.evaluate(
         CONTRAST_JS,
         ".finding-code-summary h3, .finding-code-summary h4, "
@@ -149,6 +189,58 @@ def assert_breakdown(page, report):
     return min(ratio for _, ratio in ratios), observed_codes
 
 
+def assert_code_navigation(page, report, url, appearance):
+    links = page.locator(".jump a")
+    shortcut = page.get_by_role("link", name="Finding codes", exact=True)
+    title = page.locator("#finding-code-title")
+    observed = bool(report["issues"])
+    assert [a.get_attribute("href") for a in links.all()] == [
+        "#error-findings", "#warning-findings", "#inventory",
+        *(["#finding-code-title"] if observed else []),
+    ]
+    expect(shortcut).to_have_count(int(observed))
+    expect(title).to_have_count(int(observed))
+    if not observed:
+        return 0
+    expect(shortcut).to_be_visible()
+    expect(title).to_have_attribute("tabindex", "-1")
+    assert shortcut.bounding_box()["height"] >= 44
+
+    def arrived():
+        expect(page).to_have_url(url + "#finding-code-title")
+        assert_focus(title, appearance)
+        box = title.bounding_box()
+        assert box and box["y"] >= 0 and box["y"] + box["height"] <= page.viewport_size["height"]
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+    # Start with the established first link; actual Tab navigation retains
+    # the first three order, then reaches the new conditional fourth link.
+    links.first.focus()
+    for link in links.all()[1:]:
+        page.keyboard.press("Tab")
+        assert_focus(link, appearance)
+    expect(shortcut).to_be_focused()
+    page.keyboard.press("Enter")
+    arrived()
+    # The focus target is not in the sequential tab order. Native backward
+    # navigation reaches the preceding source link; forward goes straight
+    # to the existing error group summary (no intervening fake controls).
+    page.keyboard.press("Shift+Tab")
+    assert_focus(shortcut, appearance)
+    page.keyboard.press("Enter")
+    arrived()
+    page.keyboard.press("Tab")
+    assert_focus(page.locator("#error-findings summary"), appearance)
+
+    # Real pointer/touch activation, not a hash assigned by test code.
+    if page.viewport_size["width"] == 320:
+        shortcut.tap()
+    else:
+        shortcut.click()
+    arrived()
+    return 3
+
+
 def main():
     root = Path(__file__).resolve().parents[1]
     target = Path(os.environ.get("CARGO_TARGET_DIR", root / "target"))
@@ -156,17 +248,23 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", nargs="?", type=Path, default=cli)
     parser.add_argument("--chromium-executable", type=Path)
-    parser.add_argument("--baseline", type=Path)
+    baseline_options = parser.add_mutually_exclusive_group()
+    baseline_options.add_argument("--baseline", type=Path)
+    baseline_options.add_argument("--navigation-baseline", type=Path)
     args = parser.parse_args()
     binary = args.binary.resolve()
-    baseline = args.baseline.resolve() if args.baseline else None
+    reference = args.navigation_baseline or args.baseline
+    baseline = reference.resolve() if reference else None
     options = ({"executable_path": str(args.chromium_executable.resolve())}
                if args.chromium_executable else {})
     lowest = {"light": 100.0, "dark": 100.0}
-    views = comparisons = rendered_codes = 0
+    views = comparisons = rendered_codes = jumps = 0
     with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
         base = Path(tmp).resolve()
-        selected = cases(base)
+        # The historical baseline predates minimum-edge support; retain
+        # every original case there. Current CI and the immediate navigation
+        # baseline also exercise all three new integrated policy contexts.
+        selected = cases(base, include_min_edge=not bool(args.baseline))
         browser = pw.chromium.launch(**options)
         for index, (name, flags, code, status) in enumerate(selected):
             tree = base / name
@@ -180,7 +278,10 @@ def main():
                 assert raw == run(baseline, base, command + ["--json"], code)
                 assert text_result(binary, base, command, code, not tree.exists()) == text_result(
                     baseline, base, command, code, not tree.exists())
-                assert remove_summary(html) == run(baseline, base, command + ["--html"], code)
+                previous_html = remove_navigation(html)
+                if args.baseline:
+                    previous_html = remove_summary(previous_html)
+                assert previous_html == run(baseline, base, command + ["--html"], code)
                 comparisons += 3
             issues = report["issues"]
             if name == "webp/empty":
@@ -195,13 +296,28 @@ def main():
             if name == "webp/long":
                 assert len(issues) > len({i["path"] for i in issues})
                 assert Counter(i["code"] for i in issues).most_common(1)[0][1] >= 22
+            if "--min-edge-pixels" in flags:
+                limit = int(flags[flags.index("--min-edge-pixels") + 1])
+                expected_small = sorted(
+                    (a["path"], a["format"].upper() + "_DIMENSION_SMALL")
+                    for a in report["assets"] if min(a["width"], a["height"]) < limit
+                )
+                actual_small = sorted(
+                    (i["path"], i["code"]) for i in issues if i["code"].endswith("_DIMENSION_SMALL")
+                )
+                assert actual_small == expected_small
+                if name == "webp/one":
+                    assert not issues and not expected_small
+                else:
+                    assert expected_small
             output = base / f"finding-codes-{index}.html"
             output.write_bytes(html)
             url = output.as_uri()
             for width in (320, 1280):
                 for appearance in ("light", "dark"):
                     page = browser.new_page(viewport={"width": width, "height": 850},
-                                            color_scheme=appearance, device_scale_factor=1)
+                                            color_scheme=appearance, device_scale_factor=1,
+                                            has_touch=width == 320)
                     requests, errors = [], []
                     page.on("request", lambda req: requests.append(req.url))
                     page.on("pageerror", lambda err: errors.append(str(err)))
@@ -216,6 +332,7 @@ def main():
                     assert_totals(page, report)
                     assert_rankings(page, report)
                     keyboard_and_hover(page, url, appearance)
+                    jumps += assert_code_navigation(page, report, url, appearance)
                     assert_breakdown(page, report)
                     assert_details_visible(page, report)
                     page.emulate_media(media="print", color_scheme="dark")
@@ -224,7 +341,14 @@ def main():
                     assert_details_visible(page, report)
                     for link in page.locator(".section-return a").all():
                         expect(link).to_be_hidden()
+                    if report["issues"]:
+                        expect(page.locator(".finding-code-jump")).to_be_hidden()
+                        expect(page.locator("#finding-code-title")).to_be_visible()
+                        assert computed_style(page.locator("#finding-code-title"), "outlineStyle") == "none"
                     page.emulate_media(media="screen", color_scheme=appearance)
+                    if report["issues"]:
+                        expect(page.locator(".finding-code-jump")).to_be_visible()
+                        assert_focus(page.locator("#finding-code-title"), appearance)
                     assert_breakdown(page, report)
                     expect(page.locator("script, img, svg, iframe, object, embed, link")).to_have_count(0)
                     assert all(req == url for req in requests) and not errors, (requests, errors)
@@ -234,7 +358,8 @@ def main():
         print(f"PASS: Chromium {browser.version}; {len(selected)} finding states, "
               f"{views} pages (320/1280 × light/dark), {rendered_codes} exact code rows, "
               f"minimum contrast light {lowest['light']:.2f}:1 dark {lowest['dark']:.2f}:1, "
-              f"detail rows/keyboard/rank/print, no requests/writes; {comparisons} baseline comparisons")
+              f"detail rows/keyboard/rank/print, {jumps} native code-summary jumps "
+              f"(keyboard + pointer/touch), no requests/writes; {comparisons} baseline comparisons")
         browser.close()
 
 
