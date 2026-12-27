@@ -77,6 +77,33 @@ const TOTAL: &str = "ASSET_TOTAL_IMAGE_PIXELS_LARGE";
 const FLAG: &str = "--max-total-image-pixels";
 const INCOMPLETE_HINT: &str = " The total encoded-pixel finding also requires a completed scan.";
 
+fn without_observed_summary(html: &str, total: u128, maximum: u64, complete: bool) -> String {
+    let (label, result) = if !complete {
+        (
+            "subtotal",
+            "Observed subset only — scan incomplete; no final total-budget result.",
+        )
+    } else if total > u128::from(maximum) {
+        ("total", "Above the configured maximum for this rule.")
+    } else if total == u128::from(maximum) {
+        (
+            "total",
+            "At the configured maximum (equality allowed for this rule).",
+        )
+    } else {
+        ("total", "Below the configured maximum for this rule.")
+    };
+    let paragraph = format!(
+        r#"<p class="hint" id="total-image-pixels-summary"><strong>Observed encoded-pixel {label}:</strong> <code class="number observed-total-image-pixels">{total}</code>. <strong>Configured maximum:</strong> <code class="number configured-total-image-pixels">{maximum}</code>. {result} Sum of encoded width × height for each successfully inventoried selected path, not decoded or GPU memory.</p>"#
+    );
+    assert_eq!(
+        html.matches(r#"id="total-image-pixels-summary""#).count(),
+        1
+    );
+    assert_eq!(html.matches(&paragraph).count(), 1, "{html}");
+    html.replacen(&paragraph, "", 1)
+}
+
 #[test]
 fn total_counts_selected_encoded_areas_per_path_and_equality_passes() {
     let f = Fixture::new();
@@ -117,7 +144,13 @@ fn total_counts_selected_encoded_areas_per_path_and_equality_passes() {
                 let args: Vec<_> = base.iter().copied().chain([FLAG, &value]).collect();
                 let chosen = f.report(&args, 0);
                 if fmt == ["--html"] {
-                    policy_settings::assert_only_setting_added(&normal, &chosen, FLAG, &value);
+                    assert!(!normal.contains(r#"id="total-image-pixels-summary""#));
+                    policy_settings::assert_only_setting_added(
+                        &normal,
+                        &without_observed_summary(&chosen, u128::from(total), budget, true),
+                        FLAG,
+                        &value,
+                    );
                 } else {
                     assert_eq!(chosen, normal);
                 }
@@ -127,6 +160,7 @@ fn total_counts_selected_encoded_areas_per_path_and_equality_passes() {
             let output = f.report(&args, 1);
             assert!(output.contains(&format!("Inventoried {label} dimensions total {total} encoded pixels, above the project budget of {lower} encoded pixels.")));
             if fmt == ["--html"] {
+                let _ = without_observed_summary(&output, u128::from(total), total - 1, true);
                 assert_eq!(
                     output
                         .matches(
@@ -227,7 +261,7 @@ fn exclusion_and_incomplete_precedence_match_existing_aggregate_rules() {
     assert!(!html.contains(TOTAL));
     policy_settings::assert_only_setting_added(
         &previous,
-        &html.replacen(INCOMPLETE_HINT, "", 1),
+        &without_observed_summary(&html, 512, 1, false).replacen(INCOMPLETE_HINT, "", 1),
         FLAG,
         "1",
     );

@@ -69,8 +69,12 @@ unlisted optional rules are off. Formats remain in the report summary.
 The panel does not include the root or raw command line, and an incomplete
 scan shows these as settings, not proof that each check ran. Whole-inventory
 byte, encoded-pixel and required-asset findings still require completion.
-When the total-pixel rule is enabled, incomplete reports explicitly note
-that its finding requires a completed scan. Default settings,
+When the total-pixel rule is enabled, the settings panel also shows the
+actual observed encoded-pixel total beside its configured maximum, even
+when this rule is not exceeded. It sums each successfully inventoried
+selected path, not decoded or GPU memory. Incomplete reports show an
+observed subtotal with no final total-budget result; the finding requires
+a completed scan. Default settings,
 explicitly equivalent defaults and format-only selection keep the original
 HTML layout and bytes. Text and JSON output do not change.
 

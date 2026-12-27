@@ -159,7 +159,10 @@ def assert_settings(page, expected, report):
         CONTRAST_JS, ".policy-settings h2, .policy-settings .hint, "
         ".policy-settings th, .policy-settings td, .policy-settings code",
     )
-    assert len(ratios) == 4 + 4 * len(rows), ratios
+    # Aggregate pixels have a single extra hint and two number codes;
+    # keep exact coverage of every existing setting and all extra text.
+    extra = 3 if any(name == "--max-total-image-pixels" for name, _ in expected) else 0
+    assert len(ratios) == 4 + 4 * len(rows) + extra, ratios
     assert all(ratio >= 4.5 for _, ratio in ratios), ratios
     return min(ratio for _, ratio in ratios), len(rows)
 
