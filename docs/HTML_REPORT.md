@@ -110,9 +110,13 @@ When more than five metadata records were read, expand **Largest metadata
 records** in the inventory for two lists: the five largest files by metadata
 bytes and the five largest encoded pixel areas (width × height). Both lists
 rank descending by their exact numeric values, with relative path order
-breaking ties. PNG, opt-in JPEG and opt-in static WebP records share the rankings; incomplete
-reports rank the observed subset only. Malformed headers without a metadata
-record do not appear in the lists. The original full inventory below stays
+breaking ties. Each file-byte-ranked row also shows the encoded dimensions
+and pixel area; each pixel-area-ranked row also shows the file size in bytes.
+The extra context helps compare stored size and encoded area without locating
+the same asset in the full inventory. Neither list changes its ranking metric
+or order. PNG, opt-in JPEG and opt-in static WebP records share the rankings;
+incomplete reports rank the observed subset only. Malformed headers without
+a metadata record do not appear in the lists. The original full inventory below stays
 ordered by relative path. These rankings are a triage aid, not additional
 warnings or an estimate of memory after decoding. The lists are optional and
 initially collapsed, and can be opened with Enter or Space.

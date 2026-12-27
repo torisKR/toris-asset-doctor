@@ -181,8 +181,27 @@ def keyboard_and_hover(page, url, appearance):
         assert rank.evaluate("el => el.open")
         assert_focus(rank_summary, appearance)
         assert_text_contrast(page)
+        # The added secondary values are readable when the existing rank
+        # disclosure is opened, in both screen themes and in light print.
+        contexts = rank.locator(".rank-context")
+        expect(contexts).to_have_count(10)
+
+        def check_contexts(scheme):
+            assert_palette(page, scheme)
+            assert contexts.evaluate_all("""nodes => nodes.every(el =>
+                el.getClientRects().length && el.scrollWidth <= el.clientWidth + 1)""")
+            ratios = page.evaluate(CONTRAST_JS, ".rank-context, .rank-context .number")
+            assert len(ratios) == 20 and all(ratio >= 4.5 for _, ratio in ratios), ratios
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+        check_contexts(appearance)
+        page.emulate_media(media="print", color_scheme="dark")
+        check_contexts("light")
+        page.emulate_media(media="screen", color_scheme=appearance)
+        assert_focus(rank_summary, appearance)
         page.keyboard.press("Space")
         assert not rank.evaluate("el => el.open")
+        expect(contexts.first).to_be_hidden()
     links = page.locator("#inventory .section-return a")
     if links.count():
         link = links.last
