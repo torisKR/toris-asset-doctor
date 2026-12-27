@@ -1,0 +1,45 @@
+name: Toris Asset Doctor preflight
+description: Build the offline scanner from this source revision and gate an asset folder.
+inputs:
+  root:
+    description: Asset directory (relative to the caller's checked-out workspace, or an absolute path).
+    required: true
+  report-format:
+    description: Report format (summary, json, or html).
+    default: summary
+  require-assets:
+    description: Require at least one successfully inspected asset (true or false; use false with --min-assets).
+    default: 'true'
+  scan-options:
+    description: Additional scan options, one literal command-line argument per line (no paths or output-format flags).
+    default: ''
+outputs:
+  exit-code:
+    description: Gate result (0 clean, 1 findings, 2 incomplete or failed).
+    value: ${{ steps.preflight.outputs.exit-code }}
+  report-path:
+    description: Absolute path to a nonempty report in the runner temporary directory, if produced.
+    value: ${{ steps.preflight.outputs.report-path }}
+runs:
+  using: composite
+  steps:
+    - name: Build and run Asset Doctor
+      id: preflight
+      shell: bash
+      env:
+        ASSET_DOCTOR_ACTION_PATH: ${{ github.action_path }}
+        ASSET_DOCTOR_ROOT: ${{ inputs.root }}
+        ASSET_DOCTOR_FORMAT: ${{ inputs.report-format }}
+        ASSET_DOCTOR_REQUIRE: ${{ inputs.require-assets }}
+        ASSET_DOCTOR_OPTIONS: ${{ inputs.scan-options }}
+      run: bash "$ASSET_DOCTOR_ACTION_PATH/preflight.sh"
+    - name: Enforce Asset Doctor gate
+      shell: bash
+      env:
+        ASSET_DOCTOR_EXIT: ${{ steps.preflight.outputs.exit-code }}
+      run: |
+        case "$ASSET_DOCTOR_EXIT" in
+          0) exit 0 ;;
+          1) exit 1 ;;
+          *) exit 2 ;;
+        esac
