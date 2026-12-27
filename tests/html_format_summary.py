@@ -2,13 +2,15 @@
 
 After cargo build --release:
     python tests/html_format_summary.py --chromium-executable /path/to/chromium
-Optional --baseline checks text/JSON byte parity and HTML with only the
-additive format-summary styles and section removed.
+Optional --pixels-baseline checks text/JSON/summary and exact prior HTML
+with only the new encoded-pixel rows, CSS selector and hint removed.
+The historical --baseline keeps the earlier pre-format-summary comparison.
 """
 import argparse
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 
@@ -18,9 +20,10 @@ from html_appearance import CONTRAST_JS, assert_palette, keyboard_and_hover
 from html_report import (
     JPEG_FIXTURES, assert_rankings, fixtures, format_label, png, put, run, snapshot,
 )
+from webp_contract import STATIC_BYTES
 
 
-def cases(base):
+def cases(base, *, include_pixel_cases=True):
     existing = fixtures(base)
     selected = [
         c for c in existing
@@ -60,6 +63,31 @@ def cases(base):
                       "--max-image-pixels", "64", "--dimension-multiple", "16x8"], 2,
          "INCOMPLETE · scan could not finish (exit 2)"),
     ])
+    if include_pixel_cases:
+        webp_only = base / "pixel-webp-only"
+        put(webp_only, "atlas.webp", STATIC_BYTES["aligned.webp"])
+        extreme = base / "pixel-extreme"
+        for i in range(5):
+            put(extreme, f"large-{i}.png", png(2_147_483_647, 2_147_483_647, header_only=True))
+        put(extreme, "background.jpg", (JPEG_FIXTURES / "orientation-6.jpg").read_bytes())
+        put(extreme, "atlas.webp", STATIC_BYTES["aligned.webp"])
+        put(extreme, "bad.webp", b"not an image")
+        put(extreme, "z-child/deep/skip.png", png(7, 11))
+        budget = ["--max-total-image-pixels", "18446744073709551615"]
+        selected.extend([
+            ("pixel-webp-only", [], 0, "COMPLETE · no PNG metadata records (exit 0)"),
+            ("pixel-webp-only", ["--jpeg", "--webp"], 0, "PASS · no findings (exit 0)"),
+            ("empty", ["--jpeg", "--webp"], 0, "COMPLETE · no PNG/JPEG/WebP metadata records (exit 0)"),
+            ("pixel-extreme", ["--webp"], 1, "FINDINGS · review required (exit 1)"),
+            ("pixel-extreme", ["--jpeg", "--webp", *budget], 1, "FINDINGS · review required (exit 1)"),
+            ("pixel-extreme", ["--jpeg", "--webp", *budget, "--max-depth", "1"], 2,
+             "INCOMPLETE · scan could not finish (exit 2)"),
+            ("pixel-extreme", ["--jpeg", "--webp", *budget, "--power-of-two", "--min-assets", "7",
+                               "--max-assets", "7"], 1, "FINDINGS · review required (exit 1)"),
+            ("pixel-extreme", ["--jpeg", "--webp", *budget, "--max-depth", "1", "--power-of-two",
+                               "--min-assets", "6", "--max-assets", "6"], 2,
+             "INCOMPLETE · scan could not finish (exit 2)"),
+        ])
     return selected
 
 
@@ -85,6 +113,55 @@ def remove_summary(html):
     return html[:start] + html[end:]
 
 
+def remove_pixels(html):
+    # Exact inverse of the additive metric; retain previous card/section
+    # markup, all existing CSS, original hint and scope/completeness text.
+    css = b".format-count,.format-bytes,.format-pixels{"
+    hint = " Encoded pixels sum width × height of those records, not decoded or GPU memory.".encode()
+    assert html.count(css) == html.count(hint) == 1
+    html = html.replace(css, b".format-count,.format-bytes{").replace(hint, b"")
+    html, removed = re.subn(
+        rb'<dd>Encoded pixels: <span class="number format-pixels">[0-9]+</span></dd>',
+        b"", html)
+    assert removed == html.count(b'<div class="format-card">')
+    return html
+
+
+def combined_settings(flags, report):
+    if "--max-assets" not in flags:
+        return None
+    # The settings harness imports assert_totals from this module.
+    # Import its shared constants only at call time.
+    from html_policy_settings import DEFAULTS
+
+    count = len(report["assets"])
+    minimum = int(flags[flags.index("--min-assets") + 1])
+    maximum = int(flags[flags.index("--max-assets") + 1])
+    for code, expected in (
+        ("ASSET_INVENTORY_SMALL", report["complete"] and count < minimum),
+        ("ASSET_INVENTORY_LARGE", report["complete"] and count > maximum),
+    ):
+        issues = [i for i in report["issues"] if i["code"] == code]
+        assert len(issues) == int(expected)
+        assert all(not i["path"] and i["severity"] == "warning" for i in issues)
+    expected_pot = sorted(
+        (a["path"], a.get("format", "png").upper() + "_DIMENSION_NOT_POWER_OF_TWO")
+        for a in report["assets"]
+        if any(side & (side - 1) for side in (a["width"], a["height"]))
+    )
+    actual_pot = sorted((i["path"], i["code"]) for i in report["issues"]
+                        if i["code"].endswith("_DIMENSION_NOT_POWER_OF_TWO"))
+    assert actual_pot == expected_pot and expected_pot
+    settings = dict(DEFAULTS)
+    if "--max-depth" in flags:
+        settings["--max-depth"] = flags[flags.index("--max-depth") + 1]
+    settings["--max-total-image-pixels"] = flags[flags.index("--max-total-image-pixels") + 1]
+    settings["--power-of-two"] = "Enabled"
+    settings["--min-assets"] = str(minimum)
+    settings["--max-assets"] = str(maximum)
+    return list(settings.items())
+
+
 def assert_totals(page, report):
     region = page.get_by_role("region", name="Observed metadata by format")
     expect(region).to_have_count(1)
@@ -98,6 +175,8 @@ def assert_totals(page, report):
     assert "malformed or unread headers are excluded" in hint
     assert "reported file lengths" in hint
     assert "not physical disk use or decoded memory" in hint
+    assert "Encoded pixels sum width × height of those records" in hint
+    assert "not decoded or GPU memory" in hint
     assert ("Observed subset only" in hint) == (not report["complete"])
     # Independent aggregation over the actual CLI JSON with Python's
     # arbitrary-precision integers. PNG-only schema v1 omits format.
@@ -112,13 +191,21 @@ def assert_totals(page, report):
         assert card.locator("dd").all_text_contents() == [
             f"Metadata records: {len(subset)}",
             f"File bytes: {sum(a['bytes'] for a in subset)}",
+            f"Encoded pixels: {sum(a['width'] * a['height'] for a in subset)}",
         ]
         expect(card.locator(".format-count")).to_be_visible()
         expect(card.locator(".format-bytes")).to_be_visible()
+        expect(card.locator(".format-pixels")).to_be_visible()
         assert card.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
     assert sum(int(c.locator(".format-count").text_content()) for c in cards) == len(records)
     assert sum(int(c.locator(".format-bytes").text_content()) for c in cards) == sum(
         a["bytes"] for a in records)
+    pixels = sum(a["width"] * a["height"] for a in records)
+    assert sum(int(c.locator(".format-pixels").text_content()) for c in cards) == pixels
+    overall = page.locator(".observed-total-image-pixels")
+    assert overall.count() <= 1
+    if overall.count():
+        expect(overall).to_have_text(str(pixels))
     # The useful data precedes the explanatory scope note on screen and
     # in the DOM, including narrow displays. The region's accessible
     # description still announces that note.
@@ -142,43 +229,62 @@ def assert_totals(page, report):
     expect(region.locator("a, button, input, summary, [tabindex]")).to_have_count(0)
     ratios = page.evaluate(CONTRAST_JS,
                            ".format-summary h2, .format-hint, .format-card dt, "
-                           ".format-card dd, .format-count, .format-bytes")
-    assert len(ratios) == 2 + 5 * len(cards), ratios
+                           ".format-card dd, .format-count, .format-bytes, .format-pixels")
+    assert len(ratios) == 2 + 7 * len(cards), ratios
     assert all(ratio >= 4.5 for _, ratio in ratios), ratios
     return min(ratio for _, ratio in ratios)
 
 
 def main():
+    # The shared settings harness depends on this module's assertions.
+    from html_policy_settings import assert_settings
+
     root = Path(__file__).resolve().parents[1]
     target = Path(os.environ.get("CARGO_TARGET_DIR", root / "target"))
     cli = target / "release" / ("toris-asset-doctor.exe" if os.name == "nt" else "toris-asset-doctor")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", nargs="?", type=Path, default=cli)
     parser.add_argument("--chromium-executable", type=Path)
-    parser.add_argument("--baseline", type=Path)
+    baseline_args = parser.add_mutually_exclusive_group()
+    baseline_args.add_argument("--baseline", type=Path)
+    baseline_args.add_argument("--pixels-baseline", type=Path)
     args = parser.parse_args()
     binary = args.binary.resolve()
     baseline = args.baseline.resolve() if args.baseline else None
+    pixels_baseline = args.pixels_baseline.resolve() if args.pixels_baseline else None
     options = ({"executable_path": str(args.chromium_executable.resolve())}
                if args.chromium_executable else {})
-    lowest = {"light": 100, "dark": 100}
+    lowest = {"light": 100, "dark": 100, "print": 100}
     count = comparisons = 0
     with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
         base = Path(tmp).resolve()
         browser = pw.chromium.launch(**options)
-        selected = cases(base)
+        # Historical --baseline retains the exact earlier fixture scope.
+        selected = cases(base, include_pixel_cases=not bool(baseline))
         for index, (name, flags, code, status) in enumerate(selected):
             tree = base / name
             before = snapshot(tree)
             command = ["scan", name, *flags]
             raw = run(binary, base, command + ["--json"], code)
             report = json.loads(raw)
+            settings = combined_settings(flags, report)
             # Confirm the file-length semantics independently of the report
             # arithmetic. Only selected observed records count.
             for asset in report["assets"]:
                 assert asset["bytes"] == (tree / asset["path"]).stat().st_size, asset
             if name == "jpeg-only":
                 assert len(report["assets"]) == (2 if "--jpeg" in flags else 0)
+            if name == "pixel-webp-only":
+                expected = int("--webp" in flags)
+                assert len(report["assets"]) == expected
+                assert sum(a["width"] * a["height"] for a in report["assets"]) == expected * 512
+            if name == "pixel-extreme":
+                png_pixels = sum(a["width"] * a["height"] for a in report["assets"]
+                                 if a.get("format", "png") == "png")
+                expected = 5 * 2_147_483_647 ** 2 + (77 if report["complete"] else 0)
+                assert png_pixels == expected and png_pixels > 2 ** 64 - 1
+                aggregate = [i for i in report["issues"] if i["code"] == "ASSET_TOTAL_IMAGE_PIXELS_LARGE"]
+                assert len(aggregate) == int(report["complete"] and "--max-total-image-pixels" in flags)
             if name == "broken-only":
                 assert report["complete"] and not report["assets"]
                 assert {i["code"] for i in report["issues"]} == {
@@ -207,6 +313,13 @@ def main():
                     baseline, base, command, code, name == "missing")
                 assert remove_summary(html) == run(baseline, base, command + ["--html"], code)
                 comparisons += 3
+            if pixels_baseline:
+                assert raw == run(pixels_baseline, base, command + ["--json"], code)
+                for mode in ([], ["--summary"]):
+                    assert text_result(binary, base, command + mode, code, name == "missing") == text_result(
+                        pixels_baseline, base, command + mode, code, name == "missing")
+                assert remove_pixels(html) == run(pixels_baseline, base, command + ["--html"], code)
+                comparisons += 4
             output = base / f"formats-{index}.html"
             output.write_bytes(html)
             url = output.as_uri()
@@ -222,12 +335,16 @@ def main():
                     expect(page.locator("#inventory tbody tr")).to_have_count(len(report["assets"]))
                     assert_palette(page, appearance)
                     lowest[appearance] = min(lowest[appearance], assert_totals(page, report))
+                    if settings is not None:
+                        assert_settings(page, settings, report)
                     assert_rankings(page, report)
                     keyboard_and_hover(page, url, appearance)
                     assert_totals(page, report)
                     page.emulate_media(media="print", color_scheme="dark")
                     assert_palette(page, "light")
-                    assert_totals(page, report)
+                    lowest["print"] = min(lowest["print"], assert_totals(page, report))
+                    if settings is not None:
+                        assert_settings(page, settings, report)
                     page.emulate_media(media="screen", color_scheme=appearance)
                     assert_totals(page, report)
                     expect(page.locator("script, img, svg, iframe, object, embed, link")).to_have_count(0)
@@ -237,8 +354,9 @@ def main():
                     count += 1
                     page.close()
         print(f"PASS: Chromium {browser.version}; {len(selected)} actual format states, "
-              f"{count} pages (320/1280 × light/dark), precise record counts/byte sums, "
-              f"minimum text contrast light {lowest['light']:.2f}:1 dark {lowest['dark']:.2f}:1, "
+              f"{count} pages (320/1280 × light/dark) + print, precise record counts/byte/pixel sums, "
+              f"minimum text contrast light {lowest['light']:.2f}:1 dark {lowest['dark']:.2f}:1 "
+              f"print {lowest['print']:.2f}:1, "
               f"keyboard/rank/print, no requests/writes; {comparisons} baseline comparisons")
         browser.close()
 

@@ -52,14 +52,19 @@ additional command flag, script, or dependency. Print uses the original light
 palette, regardless of the screen appearance, so the report stays suitable for
 paper. Appearance does not change the scan result, findings or exit status.
 
-Under the summary links, **Observed metadata by format** shows the exact count
-and summed file metadata lengths (bytes) for PNG records and, only with
-`--jpeg`, JPEG records; with `--webp`, successfully read static WebP records. Selected formats with no metadata records show zero
-rather than disappearing. Only successfully read headers are included, even
-when there are budget or portability findings; malformed, skipped or unread
-headers are not counted. An incomplete scan totals the observed subset only.
-These are per-record file lengths, not the size of all files in the directory,
-unique or allocated disk storage, a packaged build, or decoded/GPU memory.
+Under the summary links, **Observed metadata by format** shows the exact count,
+summed file metadata lengths (bytes) and summed encoded pixel area (width ×
+height per record) for PNG records and, only with `--jpeg`, JPEG records;
+with `--webp`, successfully read static WebP records. Selected formats with no
+metadata records show zero for all three values rather than disappearing.
+Only successfully read headers are included, even when there are budget or
+portability findings; malformed, skipped or unread headers are not counted.
+An incomplete scan totals the observed subset only. File bytes are not the
+size of all files in the directory, unique or allocated disk storage, or a
+packaged build. Encoded pixels are not a decoded or GPU memory estimate.
+The per-format pixel totals help compare image area with file size; they
+sum to the observed whole-inventory pixel total shown when
+`--max-total-image-pixels` is configured, without adding a rule or finding.
 
 When effective policy or traversal settings differ from the defaults, or
 `--require-assets` is enabled, the **Configured scan settings** panel lists
