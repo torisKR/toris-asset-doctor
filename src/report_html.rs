@@ -332,6 +332,12 @@ fn configured_settings(
             out,
             " The scan was incomplete: these values do not show that all checks ran. Whole-inventory byte and required-asset findings require a completed scan."
         )?;
+        if budgets.max_total_image_pixels.is_some() {
+            write!(
+                out,
+                " The total encoded-pixel finding also requires a completed scan."
+            )?;
+        }
     }
     writeln!(
         out,
@@ -349,6 +355,9 @@ fn configured_settings(
     }
     if let Some(value) = budgets.max_total_file_bytes {
         setting(out, "--max-total-file-bytes", value)?;
+    }
+    if let Some(value) = budgets.max_total_image_pixels {
+        setting(out, "--max-total-image-pixels", value)?;
     }
     if let Some(value) = budgets.dimension_multiple {
         setting(

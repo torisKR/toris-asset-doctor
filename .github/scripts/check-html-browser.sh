@@ -55,3 +55,4 @@ fi
 "$python" -B tests/html_min_edge.py --chromium-executable "$browser"
 "$python" -B tests/html_exact_dimensions.py --chromium-executable "$browser"
 "$python" -B tests/html_policy_settings.py --chromium-executable "$browser"
+"$python" -B tests/html_total_image_pixels.py --chromium-executable "$browser"
