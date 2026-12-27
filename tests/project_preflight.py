@@ -83,6 +83,10 @@ def actual_cases(base):
     shutil.copyfile(SOURCE / "examples/demo/clean/gem.png", mixed / "sprite.png")
     shutil.copyfile(SOURCE / "tests/fixtures/jpeg/orientation-6.jpg", mixed / "photo.jpg")
     shutil.copyfile(SOURCE / "tests/fixtures/webp/aligned.webp", mixed / "atlas.webp")
+    partial_root = workspace / "partial art"
+    (partial_root / "z-child").mkdir(parents=True)
+    for relative in ("a.png", "b.png", "z-child/c.png"):
+        shutil.copyfile(SOURCE / "examples/demo/clean/gem.png", partial_root / relative)
     before = snapshot(workspace)
     clean = job("tiles", literal, options=("--dimension-multiple", "16x16", "--aspect-ratio", "1:1"))
     photo = job("photos", mixed, "summary", options=("--jpeg", "--webp", "--max-edge-pixels", "4096"))
@@ -101,6 +105,19 @@ def actual_cases(base):
     count_range = job("count-range", literal, required=False, options=("--min-assets", "20001"))
     pot = job("pot", "backgrounds", options=("--power-of-two", "--max-edge-pixels", "8192"))
     mixed_count = job("mixed-count", mixed, required=False, options=("--jpeg", "--webp", "--min-assets", "3"))
+    maximum = job("maximum", literal, options=("--max-assets", "0002"))
+    maximum_over = job("maximum-over", literal, options=("--max-assets", "1"))
+    maximum_mixed = job("maximum-mixed", mixed, options=("--jpeg", "--webp", "--max-assets", "2"))
+    exact_count = job("exact-count", literal, required=False, options=("--min-assets", "2", "--max-assets", "2"))
+    maximum_optional = job("maximum-optional", "optional empty", required=False, options=("--max-assets", "1"))
+    maximum_required_empty = job("maximum-required-empty", "optional empty", options=("--max-assets", "1"))
+    maximum_partial = job("maximum-partial", partial_root, options=("--max-assets", "1", "--max-entries", "3"))
+    maximum_summary = job("maximum-summary", literal, "summary", options=("--max-assets", "1"))
+    maximum_html = job("maximum-html", literal, "html", options=("--max-assets", "1"))
+    reversed_count = job("reversed-count", literal, required=False, options=("--min-assets", "3", "--max-assets", "2"))
+    maximum_limit = job("maximum-limit", literal, options=("--max-entries", "2", "--max-assets", "3"))
+    maximum_range = job("maximum-range", literal, options=("--max-assets", "20001"))
+    both_presence = job("both-presence", literal, options=("--min-assets", "1", "--max-assets", "2"))
     cases = [
         ([clean, photo, mixed_json, empty], [0, 0, 0, 0]),
         ([warning, required_empty, clean, photo], [1, 1, 0, 0]),
@@ -110,6 +127,10 @@ def actual_cases(base):
         ([minimum, mixed_count, clean], [0, 0, 0]),
         ([minimum_short, pot, minimum], [1, 1, 0]),
         ([count_conflict, count_partial, count_limit_conflict, count_range, clean], [2, 2, 2, 2, 0]),
+        ([maximum, exact_count, maximum_optional, maximum_required_empty], [0, 0, 0, 1]),
+        ([maximum_over, maximum_mixed, maximum_summary, maximum_html], [1, 1, 1, 1]),
+        ([maximum_partial, reversed_count, maximum_limit, maximum_range, both_presence, clean],
+         [2, 2, 2, 2, 2, 0]),
     ]
     roots = 0
     for i, (jobs, codes) in enumerate(cases):
@@ -118,7 +139,10 @@ def actual_cases(base):
         result_dir = base / f"reports-{i}"
         verify(workspace, jobs, result_dir, run(workspace, manifest, result_dir), codes)
         for name, expected_issue in (("minimum-short", "ASSET_INVENTORY_SMALL"),
-                                     ("pot", "PNG_DIMENSION_NOT_POWER_OF_TWO")):
+                                     ("pot", "PNG_DIMENSION_NOT_POWER_OF_TWO"),
+                                     ("maximum-over", "ASSET_INVENTORY_LARGE"),
+                                     ("maximum-mixed", "ASSET_INVENTORY_LARGE"),
+                                     ("maximum-required-empty", "ASSET_INVENTORY_EMPTY")):
             path = result_dir / f"root-{name}.json"
             if path.exists():
                 assert [issue["code"] for issue in json.loads(path.read_text(encoding="utf-8"))["issues"]] == [expected_issue]
@@ -127,6 +151,11 @@ def actual_cases(base):
             report = json.loads(partial.read_text(encoding="utf-8"))
             assert report["complete"] is False
             assert "ASSET_INVENTORY_SMALL" not in [issue["code"] for issue in report["issues"]]
+        max_partial = result_dir / "root-maximum-partial.json"
+        if max_partial.exists():
+            report = json.loads(max_partial.read_text(encoding="utf-8"))
+            assert report["complete"] is False and len(report["assets"]) == 2
+            assert [issue["code"] for issue in report["issues"]] == ["SCAN_ENTRY_LIMIT"]
         assert snapshot(workspace) == before
         roots += len(jobs)
     sample = SOURCE / "examples/ci/preflight-demo.json"
@@ -163,6 +192,10 @@ def refusals(base, workspace, literal, clean, before):
         {"schema_version": 1, "roots": [dict(clean, options=["--power-of-two", "--power-of-two"])]},
         {"schema_version": 1, "roots": [dict(clean, options=["--power-of-two", "true"])]},
         {"schema_version": 1, "roots": [dict(clean, options=["--min-assets", "0"])]},
+        {"schema_version": 1, "roots": [dict(clean, options=["--max-assets", "0"])]},
+        {"schema_version": 1, "roots": [dict(clean, options=["--max-assets", "+1"])]},
+        {"schema_version": 1, "roots": [dict(clean, options=["--max-assets"])]},
+        {"schema_version": 1, "roots": [dict(clean, options=["--max-assets", "1", "--max-assets", "2"])]},
     ]
     for i, value in enumerate(cases):
         manifest.write_text(json.dumps(value), encoding="utf-8")
@@ -225,6 +258,8 @@ elif root == "duplicate-report":
     print('{"schema_version":1,"schema_version":1,"complete":true,"assets":[],"issues":[]}')
 elif root == "below-minimum":
     print('{"schema_version":1,"complete":true,"assets":[{}],"issues":[]}')
+elif root == "above-maximum":
+    print('{"schema_version":1,"complete":true,"assets":[{},{}],"issues":[]}')
 elif root == "unexpected":
     print('{"schema_version":1,"complete":true,"assets":[],"issues":[]}')
     sys.exit(7)
@@ -232,16 +267,17 @@ elif root == "unexpected":
     jobs = [job("fake-invalid", "malformed"), job("fake-inconsistent", "inconsistent"),
             job("fake-duplicate", "duplicate-report", required=False),
             job("fake-minimum", "below-minimum", required=False, options=("--min-assets", "2")),
-            job("fake-status", "unexpected", required=False), job("fake-empty", "empty", "summary")]
+            job("fake-status", "unexpected", required=False), job("fake-empty", "empty", "summary"),
+            job("fake-maximum", "above-maximum", options=("--max-assets", "1"))]
     manifest = base / "failure-controls.json"
     write_manifest(manifest, jobs)
     reports = base / "failure-controls"
     proc = run(workspace, manifest, reports, doctor=sys.executable)
     assert proc.returncode == 2, (proc.stdout, proc.stderr)
     results = json.loads((reports / "results.json").read_text(encoding="utf-8"))["roots"]
-    assert [row["exit_code"] for row in results] == [2, 2, 2, 2, 2, 2]
-    assert [row["scanner_exit_code"] for row in results] == [0, 0, 0, 0, 7, 0]
-    assert [row["json_matches_status"] for row in results] == [False, False, False, False, None, None]
+    assert [row["exit_code"] for row in results] == [2, 2, 2, 2, 2, 2, 2]
+    assert [row["scanner_exit_code"] for row in results] == [0, 0, 0, 0, 7, 0, 0]
+    assert [row["json_matches_status"] for row in results] == [False, False, False, False, None, None, False]
     assert (reports / "root-fake-invalid.json").read_text(encoding="utf-8").strip() == "not json"
     assert (reports / "root-fake-empty.txt").stat().st_size == 0
     return len(jobs)

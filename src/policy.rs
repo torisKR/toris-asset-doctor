@@ -49,6 +49,7 @@ pub struct Budgets {
     pub max_total_file_bytes: Option<u64>,
     pub max_total_image_pixels: Option<u64>,
     pub min_assets: Option<usize>,
+    pub max_assets: Option<usize>,
     pub dimension_multiple: Option<DimensionMultiple>,
     pub aspect_ratio: Option<AspectRatio>,
     pub exact_dimensions: Option<ExactDimensions>,
@@ -65,6 +66,7 @@ impl Default for Budgets {
             max_total_file_bytes: None,
             max_total_image_pixels: None,
             min_assets: None,
+            max_assets: None,
             dimension_multiple: None,
             aspect_ratio: None,
             exact_dimensions: None,
@@ -144,6 +146,22 @@ pub fn evaluate_min_assets(report: &ScanReport, budgets: &Budgets) -> Option<Iss
         "ASSET_INVENTORY_SMALL",
         "",
         format!("Inventoried {count} {scope} metadata record(s), below the project minimum of {minimum}. Check the asset folder and selected formats; review any header or path findings."),
+    ))
+}
+
+/// A maximum inventory count uses the same complete-only scope as the
+/// minimum: one successful selected metadata record per path.
+pub fn evaluate_max_assets(report: &ScanReport, budgets: &Budgets) -> Option<Issue> {
+    let maximum = budgets.max_assets?;
+    let count = report.assets.len();
+    if !report.complete || count <= maximum {
+        return None;
+    }
+    let scope = report.scope();
+    Some(Issue::warning(
+        "ASSET_INVENTORY_LARGE",
+        "",
+        format!("Inventoried {count} {scope} metadata record(s), above the project maximum of {maximum}. Review the selected asset folder for unexpected extra records."),
     ))
 }
 
@@ -503,6 +521,36 @@ mod tests {
         assert!(evaluate_min_assets(&report, &budgets).is_none());
         report.assets.clear();
         assert!(evaluate_min_assets(&report, &Budgets::default()).is_none());
+    }
+
+    #[test]
+    fn maximum_inventory_counts_paths_only_when_complete_strictly_above() {
+        let budgets = Budgets {
+            max_assets: Some(2),
+            ..Budgets::default()
+        };
+        let mut report = ScanReport {
+            include_jpeg: true,
+            include_webp: true,
+            ..ScanReport::default()
+        };
+        assert!(evaluate_max_assets(&report, &budgets).is_none());
+        report.assets.push(asset("a.png", 16, 32, 64));
+        assert!(evaluate_max_assets(&report, &budgets).is_none());
+        report.assets.push(asset("b.png", 16, 32, 64));
+        assert!(evaluate_max_assets(&report, &budgets).is_none());
+        report.assets.push(asset("c.png", 16, 32, 64));
+        let issue = evaluate_max_assets(&report, &budgets).unwrap();
+        assert_eq!(
+            (issue.code, issue.path.as_str(), issue.severity),
+            ("ASSET_INVENTORY_LARGE", "", Severity::Warning)
+        );
+        assert!(issue.message.contains(
+            "Inventoried 3 PNG/JPEG/WebP metadata record(s), above the project maximum of 2."
+        ));
+        assert!(evaluate_max_assets(&report, &Budgets::default()).is_none());
+        report.complete = false;
+        assert!(evaluate_max_assets(&report, &budgets).is_none());
     }
 
     #[test]

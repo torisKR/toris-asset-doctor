@@ -72,7 +72,7 @@ build inputs, for example:
       "root": "shared/art",
       "report_format": "summary",
       "require_assets": false,
-      "options": ["--min-assets", "12", "--power-of-two"]
+      "options": ["--min-assets", "12", "--max-assets", "12", "--power-of-two"]
     }
   ]
 }
@@ -101,7 +101,15 @@ fields instead. The scanner still validates ranges and policy interactions.
 equal to one, choose `--min-assets N` with explicit `"require_assets": false`.
 Omitting that field or leaving it true combines incompatible presence flags;
 the scanner rejects that root with exit 2, without silently disabling either
-policy. `--min-assets` also cannot exceed the effective `--max-entries`.
+policy. `--max-assets N` is an optional upper count bound and can coexist
+with the default `"require_assets": true`. To express an inclusive range,
+set `"require_assets": false` and provide both `--min-assets` and
+`--max-assets`, as in the shared-art example. Equal bounds require an exact
+count of successfully inventoried selected paths. Both must be within the
+effective `--max-entries`; reversed bounds are invalid usage (exit 2).
+A complete inventory below the minimum or above the maximum produces a
+finding, while an incomplete scan remains exit 2 without a final count-limit
+finding.
 No shell is used to invoke the scanner. See the [budget guide](BUDGETS.md).
 
 ### Reports and exit status
@@ -120,8 +128,8 @@ array with each ID, input path, report format, effective `exit_code`, actual
 `scanner_exit_code` (or `null` if unavailable), relative report filename (or
 `null` if it could not be created), and `report_bytes` (or `null` if unknown).
 `json_matches_status` is true if a nonempty JSON report passed the expected
-schema/completeness/status checks (including a configured minimum inventory
-for successful JSON scans), false if checked but invalid, and `null`
+schema/completeness/status checks (including configured minimum and maximum
+inventory counts for successful JSON scans), false if checked but invalid, and `null`
 if not checked (including HTML and summary reports). This is a consistency
 check, not full image or JSON asset-schema validation.
 

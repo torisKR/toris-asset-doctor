@@ -119,6 +119,82 @@ def run_wrapper_cases():
         print(f"{len(cases) + 1} wrapper cases passed; reports and caller files verified.")
 
 
+
+def run_max_assets_wrapper_cases():
+    """Exercise new count policy through the unchanged literal source wrapper."""
+    with tempfile.TemporaryDirectory(prefix="asset-workflow-count-") as name:
+        sandbox = Path(name)
+        workspace = sandbox / "Caller project"
+        temp = sandbox / "Runner temp"
+        workspace.mkdir()
+        temp.mkdir()
+        root = "-Count assets"
+        shutil.copytree(SOURCE / "examples/demo/clean", workspace / root)
+        (workspace / "empty").mkdir()
+        mixed = workspace / "mixed"
+        mixed.mkdir()
+        gem = SOURCE / "examples/demo/clean/gem.png"
+        shutil.copyfile(gem, mixed / "gem.png")
+        shutil.copyfile(SOURCE / "tests/fixtures/webp/aligned.webp", mixed / "atlas.webp")
+        partial = workspace / "partial"
+        (partial / "z-child").mkdir(parents=True)
+        shutil.copyfile(gem, partial / "a.png")
+        shutil.copyfile(gem, partial / "b.png")
+        shutil.copyfile(gem, partial / "z-child/c.png")
+        before = snapshot(workspace)
+        # Required remains compatible with maximum alone. An explicit
+        # inclusive range instead chooses require-assets false.
+        cases = [
+            (root, "summary", True, ["--max-assets", "2"], 0, None, None),
+            (root, "json", True, ["--max-assets", "1"], 1,
+             ["ASSET_INVENTORY_LARGE"], None),
+            ("mixed", "json", True, ["--webp", "--max-assets", "1"], 1,
+             ["ASSET_INVENTORY_LARGE"], None),
+            (root, "json", False, ["--min-assets", "2", "--max-assets", "2"], 0, [], None),
+            (root, "json", False, ["--min-assets", "3", "--max-assets", "2"], 2,
+             None, b"--min-assets (3) cannot exceed --max-assets (2)."),
+            (root, "json", True, ["--max-assets", "3", "--max-entries", "2"], 2,
+             None, b"--max-assets (3) cannot exceed the effective --max-entries (2)."),
+            ("partial", "json", True, ["--max-assets", "1", "--max-entries", "3"], 2,
+             ["SCAN_ENTRY_LIMIT"], None),
+            ("empty", "json", True, ["--max-assets", "1"], 1,
+             ["ASSET_INVENTORY_EMPTY"], None),
+            ("empty", "json", False, ["--max-assets", "1"], 0, [], None),
+        ]
+        for i, (path, fmt, required, options, expected, codes, usage_error) in enumerate(cases):
+            output = sandbox / f"max-outputs-{i}"
+            env = dict(os.environ, GITHUB_OUTPUT=str(output), GITHUB_WORKSPACE=str(workspace),
+                       RUNNER_TEMP=str(temp), ASSET_DOCTOR_ACTION_PATH=str(ACTION),
+                       CARGO_BUILD_TARGET="inapplicable-app-target", ASSET_DOCTOR_ROOT=path,
+                       ASSET_DOCTOR_FORMAT=fmt, ASSET_DOCTOR_REQUIRE=str(required).lower(),
+                       ASSET_DOCTOR_OPTIONS="\n".join(options))
+            if os.name == "nt":
+                env["RUNNER_OS"] = "Windows"
+            proc = subprocess.run(["bash", str(ACTION / "preflight.sh")], cwd=workspace,
+                                  env=env, capture_output=True, check=False)
+            actual = direct(workspace, path, fmt, required, options)
+            assert proc.returncode == 0, (i, proc.returncode, proc.stderr)
+            outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+            assert outputs["exit-code"] == str(expected) and actual.returncode == expected, (i, outputs)
+            if usage_error is not None:
+                assert usage_error in actual.stderr and usage_error in proc.stderr
+                assert not actual.stdout and "report-path" not in outputs and not proc.stdout
+            else:
+                report_path = Path(outputs["report-path"])
+                assert report_path.is_absolute() and report_path.resolve().is_relative_to(temp.resolve())
+                assert report_path.read_bytes() == actual.stdout
+                assert proc.stdout == (actual.stdout if fmt == "summary" else b"")
+                if codes is not None:
+                    report = json.loads(actual.stdout)
+                    assert report["complete"] == (expected != 2)
+                    assert [issue["code"] for issue in report["issues"]] == codes, (i, report)
+                    if path == "partial":
+                        # Observed subset already exceeds the configured upper
+                        # bound, yet the complete-only verdict is suppressed.
+                        assert len(report["assets"]) == 2
+            assert snapshot(workspace) == before, i
+        print(f"{len(cases)} extra maximum-inventory wrapper cases passed; exact CLI reports and statuses.")
+
 def verify_hosted():
     # These values are supplied by the actual composite steps in ci.yml.
     # `outcome` (not `conclusion`) proves expected nonzero gates failed.
@@ -152,5 +228,6 @@ if __name__ == "__main__":
         shutil.copytree(SOURCE / "examples/demo/clean", SOURCE / HOSTED_ROOT)
     elif not sys.argv[1:]:
         run_wrapper_cases()
+        run_max_assets_wrapper_cases()
     else:
         sys.exit("Usage: python tests/action_preflight.py [--prepare-hosted|--verify-hosted]")

@@ -101,6 +101,39 @@ minimum-count finding, regardless of its observed subtotal. HTML reports
 list the configured minimum beside the usual observed metadata count;
 JSON schema and default reports are unchanged.
 
+## Optional maximum inventory count
+
+For a folder expected to contain no more than a known number of exported
+images, use `--max-assets N`. It can flag a completed inventory with unexpected
+extra files, rather than assuming the export count is correct:
+
+```sh
+toris-asset-doctor scan "My Game/Sprites" --max-assets 12 --webp --json
+toris-asset-doctor scan "My Game/Sprites" --min-assets 12 --max-assets 12 --webp --json
+```
+
+Like `--min-assets`, N is a positive ASCII decimal integer from 1 to 20000
+and cannot exceed the effective `--max-entries` limit. The maximum counts
+successfully inventoried metadata records from all selected image formats
+combined, once for each successful path. Identical contents at different
+paths count separately; this is a count policy, not duplicate detection.
+Unselected formats, skipped entries and malformed headers without metadata
+do not count. A completed inventory strictly above N adds one
+`ASSET_INVENTORY_LARGE` warning at the scan root, including the observed count,
+format scope and configured maximum. Equality or a lower count passes this
+rule; an empty completed inventory passes the upper bound alone.
+
+Both optional bounds may be used together for an inclusive range. The minimum
+cannot exceed the maximum; equal bounds express an exact count without
+asserting which individual assets are present. Alternatively, combine
+`--max-assets` with `--require-assets` for a nonempty inventory capped at N;
+`--min-assets` and `--require-assets` remain mutually exclusive. Invalid,
+repeated or contradictory count limits fail before scanning (exit 2).
+A partial scan still cannot establish the final inventory size, so it exits 2
+and does not emit an upper- or lower-count finding even if its observed
+subtotal already exceeds the maximum. HTML lists the configured upper bound
+in the settings panel. JSON schema, defaults and other findings are unchanged.
+
 ## Optional complete-inventory file-byte budget
 
 For a project asset folder, review the sum of on-disk bytes of successfully
