@@ -2,6 +2,7 @@
 //! Dynamic content is text only; no asset bytes, scripts, external resources,
 //! generated links to files, absolute root, timestamps or filesystem writes.
 use crate::model::{Asset, ImageFormat, Issue, ScanReport, Severity};
+use std::collections::BTreeMap;
 use std::io::{self, Write};
 
 const HEADER: &str = r#"<!doctype html>
@@ -51,6 +52,19 @@ summary{cursor:pointer;font-weight:730;padding:10px 12px;min-height:44px;overflo
 summary:hover{background:#edf5f5}
 details[open]>summary{border-bottom:1px solid var(--line)}
 .group.error summary{color:var(--bad)}.group.warning summary{color:var(--warn)}.group.empty-group summary{color:var(--muted)}
+.finding-code-summary{margin-top:12px;padding:12px;border:1px solid var(--line);border-radius:8px;min-width:0}
+.finding-code-summary h3,.finding-code-summary h4{margin:0;line-height:1.4}
+.finding-code-summary h3{font-size:1.05rem}
+.finding-code-summary h4{font-size:.94rem}
+.finding-code-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:12px;margin-top:10px}
+.finding-code-block{min-width:0}
+.finding-code-block.error h4{color:var(--bad)}.finding-code-block.warning h4{color:var(--warn)}
+.finding-code-list{margin-top:4px}
+.finding-code-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:start;padding:6px 0;border-bottom:1px solid var(--line)}
+.finding-code-row:last-child{border-bottom:0}
+.finding-code-row dt{min-width:0;overflow-wrap:anywhere;font-size:.87rem}
+.finding-code-row dd{font-weight:720;font-variant-numeric:tabular-nums;text-align:right}
+.finding-code-summary>.hint{margin-top:8px}
 .entry{padding:12px 14px;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
 .entry:last-child{border-bottom:0}.entry .path{display:block;font-weight:700;margin:6px 0 3px}
 .badge{display:inline-block;font-size:.78rem;font-weight:730;padding:1px 7px;border-radius:5px;background:#e6eef1;color:var(--ink);margin-right:7px}
@@ -301,6 +315,59 @@ fn section_return(out: &mut impl Write, count: usize) -> io::Result<()> {
     Ok(())
 }
 
+// Count finding records, not paths: a single path (including the scan
+// root) can have more than one finding. Only distinct codes are retained.
+fn finding_code_counts(issues: &[Issue], severity: Severity) -> Vec<(&'static str, usize)> {
+    let mut counts = BTreeMap::<&'static str, usize>::new();
+    for issue in issues.iter().filter(|issue| issue.severity == severity) {
+        *counts.entry(issue.code).or_insert(0) += 1;
+    }
+    let mut counts: Vec<_> = counts.into_iter().collect();
+    counts.sort_unstable_by(|(a_code, a_count), (b_code, b_count)| {
+        b_count.cmp(a_count).then_with(|| a_code.cmp(b_code))
+    });
+    counts
+}
+
+fn finding_code_summary(out: &mut impl Write, report: &ScanReport) -> io::Result<()> {
+    if report.issues.is_empty() {
+        return Ok(());
+    }
+    writeln!(
+        out,
+        r#"<section class="finding-code-summary" aria-labelledby="finding-code-title" aria-describedby="finding-code-hint"><h3 id="finding-code-title">Observed findings by code</h3><div class="finding-code-grid">"#
+    )?;
+    for (severity, label) in [(Severity::Error, "Errors"), (Severity::Warning, "Warnings")] {
+        let counts = finding_code_counts(&report.issues, severity);
+        if counts.is_empty() {
+            continue;
+        }
+        let kind = severity.as_str();
+        let total: usize = counts.iter().map(|(_, count)| count).sum();
+        writeln!(
+            out,
+            r#"<div class="finding-code-block {kind}" role="group" aria-labelledby="{kind}-code-title"><h4 id="{kind}-code-title">{label} ({total})</h4><dl class="finding-code-list">"#
+        )?;
+        for (code, count) in counts {
+            write!(out, r#"<div class="finding-code-row"><dt><code>"#)?;
+            text(out, code)?;
+            writeln!(
+                out,
+                r#"</code></dt><dd class="number finding-code-count">{count}</dd></div>"#
+            )?;
+        }
+        writeln!(out, "</dl></div>")?;
+    }
+    write!(
+        out,
+        r#"</div><p class="hint" id="finding-code-hint">Counts are finding records, not unique files. A path can have multiple findings; scan-root findings are included. Within each severity, higher counts come first; ties use code order."#
+    )?;
+    if !report.complete {
+        write!(out, " Observed subset only — the scan was incomplete.")?;
+    }
+    writeln!(out, "</p></section>")
+}
+
 fn group(
     out: &mut impl Write,
     report: &ScanReport,
@@ -549,6 +616,7 @@ pub(crate) fn write_html(out: &mut impl Write, report: &ScanReport) -> io::Resul
         out,
         r#"<section class="panel" aria-labelledby="findings-title"><h2 id="findings-title">Findings</h2><p class="hint">Grouped by severity, ordered by relative path within each group. Expand or collapse a group to review its findings.</p>"#
     )?;
+    finding_code_summary(out, report)?;
     group(out, report, Severity::Error, errors)?;
     group(out, report, Severity::Warning, warnings)?;
     if report.include_webp {
@@ -815,6 +883,40 @@ mod tests {
         assert!(!html.contains("<dt>JPEG</dt>"));
         assert!(html.contains(r#"class="number format-bytes">36893488147419103230</span>"#));
         assert!(html.contains("Observed subset only"));
+    }
+
+    #[test]
+    fn finding_code_counts_order_and_preserve_every_record() {
+        let mut issues = vec![
+            Issue::warning("ZETA", "a.png", "first"),
+            Issue::error("ALPHA", "", "root"),
+            Issue::warning("ALPHA", "a.png", "one"),
+            Issue::warning("ZETA", "b.png", "two"),
+            Issue::warning("ALPHA", "a.png", "different finding"),
+            Issue::error("ZETA", "b.png", "one"),
+            Issue::warning("SMALL", "c.png", "other"),
+            Issue::error("ZETA", "c.png", "two"),
+        ];
+        let original = issues.clone();
+        let warnings = vec![("ALPHA", 2), ("ZETA", 2), ("SMALL", 1)];
+        let errors = vec![("ZETA", 2), ("ALPHA", 1)];
+        assert_eq!(finding_code_counts(&issues, Severity::Warning), warnings);
+        assert_eq!(finding_code_counts(&issues, Severity::Error), errors);
+        assert_eq!(issues, original);
+        issues.reverse();
+        assert_eq!(finding_code_counts(&issues, Severity::Warning), warnings);
+        assert_eq!(finding_code_counts(&issues, Severity::Error), errors);
+        assert!(finding_code_counts(&[], Severity::Error).is_empty());
+        assert!(finding_code_counts(&[], Severity::Warning).is_empty());
+
+        // Counts remain exact at the scanner entry cap and only distinct
+        // codes are retained, even with many findings on one path.
+        let repeated =
+            vec![Issue::warning("MANY", "same.png", "policy"); crate::model::MAX_ENTRIES];
+        assert_eq!(
+            finding_code_counts(&repeated, Severity::Warning),
+            vec![("MANY", crate::model::MAX_ENTRIES)]
+        );
     }
 
     #[test]

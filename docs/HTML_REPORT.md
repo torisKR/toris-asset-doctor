@@ -61,6 +61,15 @@ headers are not counted. An incomplete scan totals the observed subset only.
 These are per-record file lengths, not the size of all files in the directory,
 unique or allocated disk storage, a packaged build, or decoded/GPU memory.
 
+When findings are present, **Observed findings by code** above the detail
+groups counts each reported finding, separately for errors and warnings.
+Within each severity, higher counts come first; ties use code order. This
+helps prioritize recurring rule violations without scanning every path.
+Counts are finding records, not unique files: one asset can have multiple
+findings, and scan-root findings are included. Incomplete scans summarize
+only the observed subset. No detail rows are hidden, reordered, or changed by
+this summary; the original path-ordered groups remain below it.
+
 Each expanded findings group or metadata inventory with at least 20 rows
 has a **Back to report summary** link after its last row. It returns to the
 report title and focus; press Tab to reach the section links again. Short

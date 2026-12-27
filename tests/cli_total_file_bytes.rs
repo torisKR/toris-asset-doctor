@@ -98,11 +98,29 @@ fn selected_inventory_total_is_strict_and_counts_each_path_including_exact_copie
                 .chain(["--max-total-file-bytes", &lower])
                 .collect();
             let output = f.report(&args, 1);
-            assert_eq!(
-                output.matches("ASSET_TOTAL_FILE_BYTES_LARGE").count(),
-                1,
-                "{output}"
-            );
+            if fmt == ["--html"] {
+                // One original root finding and one separately labelled
+                // summary count of one, not two finding records.
+                assert_eq!(
+                    output
+                        .matches(r#"<code class="issue-code">ASSET_TOTAL_FILE_BYTES_LARGE</code>"#)
+                        .count(),
+                    1,
+                    "{output}"
+                );
+                assert_eq!(
+                    output.matches(r#"<dt><code>ASSET_TOTAL_FILE_BYTES_LARGE</code></dt><dd class="number finding-code-count">1</dd>"#).count(),
+                    1,
+                    "{output}"
+                );
+                assert_eq!(output.matches("ASSET_TOTAL_FILE_BYTES_LARGE").count(), 2);
+            } else {
+                assert_eq!(
+                    output.matches("ASSET_TOTAL_FILE_BYTES_LARGE").count(),
+                    1,
+                    "{output}"
+                );
+            }
             assert!(output.contains(&format!("Inventoried {label} file sizes total {total} bytes on disk, above the project budget of {lower} bytes.")), "{output}");
             if fmt == ["--json"] {
                 assert!(output.contains(r#""code":"ASSET_TOTAL_FILE_BYTES_LARGE","path":"""#));
