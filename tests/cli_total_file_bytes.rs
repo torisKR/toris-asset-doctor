@@ -1,4 +1,7 @@
 //! Actual CLI checks for the optional complete-inventory file-byte budget.
+#[path = "support/policy_settings.rs"]
+mod policy_settings;
+
 use std::{
     fs,
     path::PathBuf,
@@ -89,7 +92,17 @@ fn selected_inventory_total_is_strict_and_counts_each_path_including_exact_copie
                     .copied()
                     .chain(["--max-total-file-bytes", &value])
                     .collect();
-                assert_eq!(f.report(&args, 0), normal);
+                let chosen = f.report(&args, 0);
+                if fmt == ["--html"] {
+                    policy_settings::assert_only_setting_added(
+                        &normal,
+                        &chosen,
+                        "--max-total-file-bytes",
+                        &value,
+                    );
+                } else {
+                    assert_eq!(chosen, normal);
+                }
             }
             let lower = (total - 1).to_string();
             let args: Vec<_> = base

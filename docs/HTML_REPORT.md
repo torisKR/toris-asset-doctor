@@ -61,6 +61,17 @@ headers are not counted. An incomplete scan totals the observed subset only.
 These are per-record file lengths, not the size of all files in the directory,
 unique or allocated disk storage, a packaged build, or decoded/GPU memory.
 
+When effective policy or traversal settings differ from the defaults, or
+`--require-assets` is enabled, the **Configured scan settings** panel lists
+the actual parsed option values, including always-on edge/file and traversal
+limits. Selected optional rules appear with their canonical CLI values;
+unlisted optional rules are off. Formats remain in the report summary.
+The panel does not include the root or raw command line, and an incomplete
+scan shows these as settings, not proof that each check ran. Whole-inventory
+byte and required-asset findings still require completion. Default settings,
+explicitly equivalent defaults and format-only selection keep the original
+HTML layout and bytes. Text and JSON output do not change.
+
 When findings are present, **Observed findings by code** above the detail
 groups counts each reported finding, separately for errors and warnings.
 Within each severity, higher counts come first; ties use code order. This

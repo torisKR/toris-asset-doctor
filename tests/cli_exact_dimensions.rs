@@ -1,4 +1,7 @@
 //! Actual CLI tests for optional exact encoded image dimensions.
+#[path = "support/policy_settings.rs"]
+mod policy_settings;
+
 use std::{
     fs,
     path::PathBuf,
@@ -165,7 +168,18 @@ fn exact_size_is_ordered_and_distinct_from_ratio_or_alignment() {
                 .copied()
                 .chain(["--exact-dimensions", "32x16"])
                 .collect();
-            assert_eq!(f.report(&args, 0), f.report(&chosen, 0));
+            let prior = f.report(&args, 0);
+            let chosen = f.report(&chosen, 0);
+            if fmt == ["--html"] {
+                policy_settings::assert_only_setting_added(
+                    &prior,
+                    &chosen,
+                    "--exact-dimensions",
+                    "32x16",
+                );
+            } else {
+                assert_eq!(prior, chosen);
+            }
         }
     }
 }

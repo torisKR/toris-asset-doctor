@@ -1,4 +1,7 @@
 //! Actual CLI checks for the optional nonempty-inventory CI gate.
+#[path = "support/policy_settings.rs"]
+mod policy_settings;
+
 use std::{
     fs,
     path::PathBuf,
@@ -48,7 +51,16 @@ impl Fixture {
         let normal = self.run(args, code);
         let with_flag: Vec<_> = args.iter().copied().chain(["--require-assets"]).collect();
         let required = self.run(&with_flag, code);
-        assert_eq!(normal.stdout, required.stdout, "{args:?}");
+        if args.contains(&"--html") {
+            policy_settings::assert_only_setting_added(
+                std::str::from_utf8(&normal.stdout).unwrap(),
+                std::str::from_utf8(&required.stdout).unwrap(),
+                "--require-assets",
+                "Enabled",
+            );
+        } else {
+            assert_eq!(normal.stdout, required.stdout, "{args:?}");
+        }
         assert_eq!(normal.stderr, required.stderr, "{args:?}");
     }
 }

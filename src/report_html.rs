@@ -1,7 +1,8 @@
 //! Self-contained, offline HTML view of the same sorted report as --json.
 //! Dynamic content is text only; no asset bytes, scripts, external resources,
 //! generated links to files, absolute root, timestamps or filesystem writes.
-use crate::model::{Asset, ImageFormat, Issue, ScanReport, Severity};
+use crate::model::{Asset, ImageFormat, Issue, Limits, ScanReport, Severity};
+use crate::policy::Budgets;
 use std::collections::BTreeMap;
 use std::io::{self, Write};
 
@@ -301,6 +302,81 @@ fn format_summary(out: &mut impl Write, report: &ScanReport) -> io::Result<()> {
     writeln!(out, "</p></section>")
 }
 
+fn setting(out: &mut impl Write, option: &str, value: impl std::fmt::Display) -> io::Result<()> {
+    write!(out, r#"<tr><th scope="row"><code>"#)?;
+    text(out, option)?;
+    write!(out, r#"</code></th><td class="metadata-value"><code>"#)?;
+    text(out, &value.to_string())?;
+    writeln!(out, "</code></td></tr>")
+}
+
+// Keep default (including explicitly equivalent) report bytes unchanged.
+// The configured values are supplied from the already parsed CLI, not
+// inferred from findings, filenames or the presence of metadata records.
+fn configured_settings(
+    out: &mut impl Write,
+    report: &ScanReport,
+    limits: &Limits,
+    budgets: &Budgets,
+    require_assets: bool,
+) -> io::Result<()> {
+    if *limits == Limits::default() && *budgets == Budgets::default() && !require_assets {
+        return Ok(());
+    }
+    write!(
+        out,
+        r#"<section class="panel policy-settings" aria-labelledby="policy-settings-title"><h2 id="policy-settings-title">Configured scan settings</h2><p class="hint" id="policy-settings-hint">Effective option values for the formats in the report summary. Unlisted optional rules are off. Dimensions and pixel counts are encoded; byte limits use file lengths, not decoded memory. Enabled flags take no value. These are review settings, not engine limits."#
+    )?;
+    if !report.complete {
+        write!(
+            out,
+            " The scan was incomplete: these values do not show that all checks ran. Whole-inventory byte and required-asset findings require a completed scan."
+        )?;
+    }
+    writeln!(
+        out,
+        r#"</p><table aria-labelledby="policy-settings-title" aria-describedby="policy-settings-hint"><colgroup><col><col class="metadata"></colgroup><thead><tr><th scope="col">Option</th><th scope="col">Effective value</th></tr></thead><tbody>"#
+    )?;
+    setting(out, "--max-entries", limits.max_entries)?;
+    setting(out, "--max-depth", limits.max_depth)?;
+    setting(out, "--max-edge-pixels", budgets.max_edge_pixels)?;
+    setting(out, "--max-file-bytes", budgets.max_file_bytes)?;
+    if let Some(value) = budgets.min_edge_pixels {
+        setting(out, "--min-edge-pixels", value)?;
+    }
+    if let Some(value) = budgets.max_image_pixels {
+        setting(out, "--max-image-pixels", value)?;
+    }
+    if let Some(value) = budgets.max_total_file_bytes {
+        setting(out, "--max-total-file-bytes", value)?;
+    }
+    if let Some(value) = budgets.dimension_multiple {
+        setting(
+            out,
+            "--dimension-multiple",
+            format_args!("{}x{}", value.width, value.height),
+        )?;
+    }
+    if let Some(value) = budgets.aspect_ratio {
+        setting(
+            out,
+            "--aspect-ratio",
+            format_args!("{}:{}", value.width, value.height),
+        )?;
+    }
+    if let Some(value) = budgets.exact_dimensions {
+        setting(
+            out,
+            "--exact-dimensions",
+            format_args!("{}x{}", value.width, value.height),
+        )?;
+    }
+    if require_assets {
+        setting(out, "--require-assets", "Enabled")?;
+    }
+    writeln!(out, "</tbody></table></section>")
+}
+
 // Keep short sections compact, while providing an in-flow return action at
 // the end of a longer list. This is only a presentation threshold.
 const RETURN_LINK_MIN_ROWS: usize = 20;
@@ -506,7 +582,13 @@ fn rankings(out: &mut impl Write, report: &ScanReport) -> io::Result<()> {
     writeln!(out, "</div></details>")
 }
 
-pub(crate) fn write_html(out: &mut impl Write, report: &ScanReport) -> io::Result<()> {
+pub(crate) fn write_html(
+    out: &mut impl Write,
+    report: &ScanReport,
+    limits: &Limits,
+    budgets: &Budgets,
+    require_assets: bool,
+) -> io::Result<()> {
     let warnings = report
         .issues
         .iter()
@@ -619,6 +701,7 @@ pub(crate) fn write_html(out: &mut impl Write, report: &ScanReport) -> io::Resul
     write!(out, "</nav>")?;
     format_summary(out, report)?;
     writeln!(out, "</header>")?;
+    configured_settings(out, report, limits, budgets, require_assets)?;
     writeln!(
         out,
         r#"<section class="panel" aria-labelledby="findings-title"><h2 id="findings-title">Findings</h2><p class="hint">Grouped by severity, ordered by relative path within each group. Expand or collapse a group to review its findings.</p>"#
@@ -938,9 +1021,15 @@ mod tests {
             }
         }
         assert_eq!(
-            write_html(&mut Broken, &ScanReport::default())
-                .unwrap_err()
-                .kind(),
+            write_html(
+                &mut Broken,
+                &ScanReport::default(),
+                &Limits::default(),
+                &Budgets::default(),
+                false
+            )
+            .unwrap_err()
+            .kind(),
             io::ErrorKind::BrokenPipe
         );
     }
