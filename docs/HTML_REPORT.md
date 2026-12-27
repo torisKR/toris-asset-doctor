@@ -80,9 +80,9 @@ actual observed encoded-pixel total beside its configured maximum, even
 when this rule is not exceeded. It sums each successfully inventoried
 selected path, not decoded or GPU memory. Incomplete reports show an
 observed subtotal with no final total-budget result; the finding requires
-a completed scan. Default settings,
-explicitly equivalent defaults and format-only selection keep the original
-HTML layout and bytes. Text and JSON output do not change.
+a completed scan. Default settings, explicitly equivalent defaults and
+format-only selection do not add the settings panel. Text and JSON output
+do not change.
 
 When findings are present, **Observed findings by code** above the detail
 groups counts each reported finding, separately for errors and warnings.
@@ -105,6 +105,18 @@ has a **Back to report summary** link after its last row. It returns to the
 report title and focus; press Tab to reach the section links again. Short
 sections do not add return links. This is navigation only: no findings or
 records are hidden, reordered or limited. Return links are omitted in print.
+
+When at least 20 metadata records were read across two or more groups,
+**Observed metadata by top-level folder** in the inventory shows up to five
+groups by summed file lengths, largest first. Each record is attributed
+only to its first relative directory or, if directly in the scan root, to
+the separate root-files group. Group names are literal and case-sensitive;
+ties sort root first, then by literal folder name. Any remaining groups
+(including root if it is not in the top five) have their own combined
+count and byte sum. This is a bounded overview of observed metadata, not
+all directory entries, physical disk usage or a new finding. Incomplete
+reports show only the observed subset. The complete path-ordered inventory
+remains below it and is not regrouped.
 
 When more than five metadata records were read, expand **Largest metadata
 records** in the inventory for two lists: the five largest files by metadata

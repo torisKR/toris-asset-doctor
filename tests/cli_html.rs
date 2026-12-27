@@ -647,3 +647,88 @@ fn rankings_are_bounded_metric_specific_and_preserve_observed_inventory() {
             .contains("Largest metadata records"));
     }
 }
+
+#[test]
+fn folder_overview_threshold_scope_remainder_and_incomplete_subset_are_html_only() {
+    let f = Fixture::new();
+    let root = f.0.join("assets");
+    fs::create_dir_all(root.join("folder/sub")).unwrap();
+    for i in 0..19 {
+        fs::write(root.join(format!("a-{i:02}.png")), header(1, 1)).unwrap();
+    }
+    let marker = r#"<section class="folder-summary""#;
+    let style = ".folder-summary{";
+    let small = f.html(&["scan", "assets", "--html"], 0);
+    assert!(!small.contains(marker) && !small.contains(style));
+    fs::write(root.join("a-19.png"), header(1, 1)).unwrap();
+    let single = f.html(&["scan", "assets", "--html"], 0);
+    assert!(!single.contains(marker) && !single.contains(style));
+    // Exactly 20 records in two distinct groups, despite another selected
+    // malformed record and an unselected original JPEG in the same scan.
+    fs::rename(root.join("a-19.png"), root.join("folder/sub/sprite.png")).unwrap();
+    fs::write(root.join("invalid.png"), b"bad").unwrap();
+    fs::write(
+        root.join("folder/photo.jpg"),
+        include_bytes!("fixtures/jpeg/orientation-6.jpg"),
+    )
+    .unwrap();
+    let html = f.html(&["scan", "assets", "--html"], 1);
+    let region = |html: &str| -> String {
+        html.split_once(marker)
+            .unwrap()
+            .1
+            .split_once("</section>")
+            .unwrap()
+            .0
+            .to_owned()
+    };
+    assert_eq!(html.matches(marker).count(), 1);
+    assert_eq!(html.matches(style).count(), 1);
+    let complete = region(&html);
+    assert!(complete.contains(r#"class="folder-root">Files at scan root</span>"#));
+    assert!(complete.contains(r#"class="number folder-count">19</span>"#));
+    assert!(complete.contains(r#"class="number folder-bytes">627</span>"#));
+    assert!(complete.contains(r#"Folder: <code class="path" dir="ltr">folder</code>"#));
+    assert!(complete.contains(r#"class="number folder-count">1</span>"#));
+    assert!(!complete.contains("folder/sub"));
+    assert!(!complete.contains("invalid.png") && !complete.contains("photo.jpg"));
+    assert!(!complete.contains("Observed subset only"));
+    assert!(!complete.contains("folder-other"));
+    let mixed = f.html(&["scan", "assets", "--jpeg", "--html"], 1);
+    let mixed_region = region(&mixed);
+    assert!(mixed_region.contains(r#"class="number folder-bytes">16540</span>"#));
+    assert!(
+        mixed_region.find("Folder:").unwrap()
+            < mixed_region.find("Files at scan root</span>").unwrap()
+    );
+    // At least 20 observed records remain: root files + folder/photo.jpg.
+    // The skipped grandchild is not counted and incompleteness is explicit.
+    let partial = f.html(
+        &["scan", "assets", "--jpeg", "--max-depth", "1", "--html"],
+        2,
+    );
+    let partial_region = region(&partial);
+    assert!(partial_region.contains("Observed subset only"));
+    assert!(partial_region.contains(r#"class="number folder-bytes">16507</span>"#));
+    // A WebP-only group remains absent when WebP is not selected; when
+    // selected it contributes to the same literal top-level grouping.
+    fs::create_dir(root.join("webp")).unwrap();
+    fs::write(
+        root.join("webp/ui.webp"),
+        include_bytes!("fixtures/webp/aligned.webp"),
+    )
+    .unwrap();
+    let no_webp = f.html(&["scan", "assets", "--jpeg", "--html"], 1);
+    assert!(!region(&no_webp).contains(">webp</code>"));
+    let all = f.html(&["scan", "assets", "--jpeg", "--webp", "--html"], 1);
+    assert!(region(&all).contains(">webp</code>"));
+    for args in [
+        &["scan", "assets", "--jpeg", "--webp"][..],
+        &["scan", "assets", "--jpeg", "--webp", "--json"][..],
+        &["scan", "assets", "--jpeg", "--webp", "--summary"][..],
+    ] {
+        let result = String::from_utf8(f.run(args, 1).stdout).unwrap();
+        assert!(!result.contains("folder-summary"));
+        assert!(!result.contains("Observed metadata by top-level folder"));
+    }
+}

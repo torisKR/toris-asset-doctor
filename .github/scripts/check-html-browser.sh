@@ -60,3 +60,5 @@ fi
 "$python" -B tests/html_power_of_two.py --chromium-executable "$browser"
 
 "$python" -B tests/html_min_assets.py --chromium-executable "$browser"
+
+"$python" -B tests/html_folder_summary.py --chromium-executable "$browser"
