@@ -131,6 +131,20 @@ def actual_cases(base):
     naming_png = job("naming-png", naming, options=("--lowercase-paths",))
     naming_all = job("naming-all", naming, options=("--lowercase-paths", "--jpeg", "--webp"))
     naming_incomplete = job("naming-partial", naming_partial, options=("--lowercase-paths", "--max-entries", "2"))
+    required_png = job("required-png", literal, options=("--require-format", "png"))
+    required_jpeg = job("required-jpeg", mixed, options=("--jpeg", "--require-format", "jpeg"))
+    required_webp = job("required-webp", mixed, options=("--require-format", "webp", "--webp"))
+    format_missing = job("format-missing", literal, options=("--jpeg", "--require-format", "jpeg"))
+    format_summary = job("format-summary", literal, "summary", options=("--webp", "--require-format", "webp"))
+    format_html = job("format-html", literal, "html", options=("--webp", "--require-format", "webp"))
+    format_unselected = job("format-unselected", mixed, options=("--require-format", "jpeg"))
+    format_empty = job("format-empty", "optional empty", required=False, options=("--require-format", "png"))
+    format_both = job("format-both", "optional empty", options=("--require-format", "png"))
+    format_partial = job("format-partial", partial_root, options=("--jpeg", "--require-format", "jpeg", "--max-entries", "3"))
+    format_range = job("format-range", mixed, required=False, options=("--jpeg", "--webp", "--min-assets", "3", "--max-assets", "3", "--require-format", "webp"))
+    format_naming_missing = job("format-naming-missing", naming_partial, options=("--jpeg", "--lowercase-paths", "--require-format", "jpeg"))
+    format_naming_present = job("format-naming-present", naming, options=("--webp", "--lowercase-paths", "--require-format", "webp"))
+    format_naming_partial = job("format-naming-partial", naming_partial, options=("--jpeg", "--lowercase-paths", "--require-format", "jpeg", "--max-entries", "2"))
     cases = [
         ([clean, photo, mixed_json, empty], [0, 0, 0, 0]),
         ([warning, required_empty, clean, photo], [1, 1, 0, 0]),
@@ -145,6 +159,10 @@ def actual_cases(base):
         ([maximum_partial, reversed_count, maximum_limit, maximum_range, both_presence, clean],
          [2, 2, 2, 2, 2, 0]),
         ([naming_clean, naming_png, naming_all, naming_incomplete], [0, 1, 1, 2]),
+        ([required_png, required_jpeg, required_webp, format_range], [0, 0, 0, 0]),
+        ([format_missing, format_summary, format_html, format_empty, format_both], [1, 1, 1, 1, 1]),
+        ([format_partial, format_unselected, required_png], [2, 2, 0]),
+        ([format_naming_missing, format_naming_present, format_naming_partial], [1, 1, 2]),
     ]
     roots = 0
     for i, (jobs, codes) in enumerate(cases):
@@ -156,7 +174,9 @@ def actual_cases(base):
                                      ("pot", "PNG_DIMENSION_NOT_POWER_OF_TWO"),
                                      ("maximum-over", "ASSET_INVENTORY_LARGE"),
                                      ("maximum-mixed", "ASSET_INVENTORY_LARGE"),
-                                     ("maximum-required-empty", "ASSET_INVENTORY_EMPTY")):
+                                     ("maximum-required-empty", "ASSET_INVENTORY_EMPTY"),
+                                     ("format-missing", "ASSET_REQUIRED_FORMAT_MISSING"),
+                                     ("format-empty", "ASSET_REQUIRED_FORMAT_MISSING")):
             path = result_dir / f"root-{name}.json"
             if path.exists():
                 assert [issue["code"] for issue in json.loads(path.read_text(encoding="utf-8"))["issues"]] == [expected_issue]
@@ -181,6 +201,26 @@ def actual_cases(base):
                 assert sorted(issue["code"] for issue in report["issues"]) == sorted(codes)
                 if name == "naming-partial":
                     assert not report["complete"] and len(report["assets"]) == 1
+        format_partial = result_dir / "root-format-partial.json"
+        if format_partial.exists():
+            report = json.loads(format_partial.read_text(encoding="utf-8"))
+            assert report["complete"] is False and len(report["assets"]) == 2
+            assert [issue["code"] for issue in report["issues"]] == ["SCAN_ENTRY_LIMIT"]
+        both = result_dir / "root-format-both.json"
+        if both.exists():
+            report = json.loads(both.read_text(encoding="utf-8"))
+            assert [issue["code"] for issue in report["issues"]] == [
+                "ASSET_INVENTORY_EMPTY", "ASSET_REQUIRED_FORMAT_MISSING"]
+        for name, codes in (
+            ("format-naming-missing", ["ASSET_REQUIRED_FORMAT_MISSING", "PNG_PATH_ASCII_UPPERCASE", "PNG_PATH_ASCII_UPPERCASE"]),
+            ("format-naming-present", ["PNG_PATH_ASCII_UPPERCASE", "WEBP_PATH_ASCII_UPPERCASE"]),
+            ("format-naming-partial", ["PNG_PATH_ASCII_UPPERCASE", "SCAN_ENTRY_LIMIT"]),
+        ):
+            path = result_dir / f"root-{name}.json"
+            if path.exists():
+                report = json.loads(path.read_text(encoding="utf-8"))
+                assert sorted(issue["code"] for issue in report["issues"]) == sorted(codes)
+                assert report["complete"] == (name != "format-naming-partial")
         assert snapshot(workspace) == before
         roots += len(jobs)
     sample = SOURCE / "examples/ci/preflight-demo.json"
@@ -225,6 +265,12 @@ def refusals(base, workspace, literal, clean, before):
         {"schema_version": 1, "roots": [dict(clean, options=["--max-assets", "1", "--max-assets", "2"])]},
         {"schema_version": 1, "roots": [dict(clean, options=["--lowercase-paths", "--lowercase-paths"])]},
         {"schema_version": 1, "roots": [dict(clean, options=["--lowercase-paths", "true"])]},
+        {"schema_version": 1, "roots": [dict(clean, options=["--require-format"])]},
+        {"schema_version": 1, "roots": [dict(clean, options=["--require-format", "jpg"])]},
+        {"schema_version": 1, "roots": [dict(clean, options=["--require-format", "PNG"])]},
+        {"schema_version": 1, "roots": [dict(clean, options=["--require-format", "png,webp"])]},
+        {"schema_version": 1, "roots": [dict(clean, options=["--require-format", "png", "--require-format", "png"])]},
+        {"schema_version": 1, "roots": [dict(clean, options=["--require-format", "--jpeg"])]},
     ]
     for i, value in enumerate(cases):
         manifest.write_text(json.dumps(value), encoding="utf-8")
@@ -289,6 +335,14 @@ elif root == "below-minimum":
     print('{"schema_version":1,"complete":true,"assets":[{}],"issues":[]}')
 elif root == "above-maximum":
     print('{"schema_version":1,"complete":true,"assets":[{},{}],"issues":[]}')
+elif root == "missing-format":
+    print('{"schema_version":4,"complete":true,"assets":[{"format":"png","path":"a.png","width":2,"height":3,"bytes":64}],"issues":[]}')
+elif root == "empty-png":
+    print('{"schema_version":1,"complete":true,"assets":[],"issues":[]}')
+elif root == "wrong-format-placeholder":
+    print('{"schema_version":3,"complete":true,"assets":[{"format":"jpeg"}],"issues":[]}')
+elif root == "unselected-format":
+    print('{"schema_version":1,"complete":true,"assets":[{"path":"a.png","width":2,"height":3,"bytes":64}],"issues":[]}')
 elif root == "unexpected":
     print('{"schema_version":1,"complete":true,"assets":[],"issues":[]}')
     sys.exit(7)
@@ -297,16 +351,20 @@ elif root == "unexpected":
             job("fake-duplicate", "duplicate-report", required=False),
             job("fake-minimum", "below-minimum", required=False, options=("--min-assets", "2")),
             job("fake-status", "unexpected", required=False), job("fake-empty", "empty", "summary"),
-            job("fake-maximum", "above-maximum", options=("--max-assets", "1"))]
+            job("fake-maximum", "above-maximum", options=("--max-assets", "1")),
+            job("fake-format", "missing-format", options=("--webp", "--require-format", "webp")),
+            job("fake-empty-png", "empty-png", required=False, options=("--require-format", "png")),
+            job("fake-placeholder", "wrong-format-placeholder", options=("--jpeg", "--require-format", "jpeg")),
+            job("fake-unselected", "unselected-format", options=("--require-format", "jpeg"))]
     manifest = base / "failure-controls.json"
     write_manifest(manifest, jobs)
     reports = base / "failure-controls"
     proc = run(workspace, manifest, reports, doctor=sys.executable)
     assert proc.returncode == 2, (proc.stdout, proc.stderr)
     results = json.loads((reports / "results.json").read_text(encoding="utf-8"))["roots"]
-    assert [row["exit_code"] for row in results] == [2, 2, 2, 2, 2, 2, 2]
-    assert [row["scanner_exit_code"] for row in results] == [0, 0, 0, 0, 7, 0, 0]
-    assert [row["json_matches_status"] for row in results] == [False, False, False, False, None, None, False]
+    assert [row["exit_code"] for row in results] == [2, 2, 2, 2, 2, 2, 2] + [2] * 4
+    assert [row["scanner_exit_code"] for row in results] == [0, 0, 0, 0, 7, 0, 0] + [0] * 4
+    assert [row["json_matches_status"] for row in results] == [False, False, False, False, None, None, False] + [False] * 4
     assert (reports / "root-fake-invalid.json").read_text(encoding="utf-8").strip() == "not json"
     assert (reports / "root-fake-empty.txt").stat().st_size == 0
     return len(jobs)

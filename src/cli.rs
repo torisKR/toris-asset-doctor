@@ -1,5 +1,5 @@
 //! Offline terminal interface. Parsing is independent of filesystem access.
-use crate::model::{Issue, Limits, ScanReport, Severity, MAX_DEPTH, MAX_ENTRIES};
+use crate::model::{ImageFormat, Issue, Limits, ScanReport, Severity, MAX_DEPTH, MAX_ENTRIES};
 use crate::policy::{AspectRatio, Budgets, DimensionMultiple, ExactDimensions};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -21,6 +21,7 @@ Examples:
   toris-asset-doctor scan ./assets --summary
   toris-asset-doctor scan ./sprites --dimensions
   toris-asset-doctor scan ./assets --require-assets --json
+  toris-asset-doctor scan ./textures --webp --require-format webp --json
   toris-asset-doctor scan ./assets --min-assets 12 --json
   toris-asset-doctor scan ./assets --min-assets 12 --max-assets 12 --json
   toris-asset-doctor scan ./assets --html > asset-report.html
@@ -45,6 +46,7 @@ Options:
   --jpeg             Add .jpg/.jpeg encoded frame metadata (opt-in).
   --webp             Add static .webp encoded metadata (opt-in).
   --require-assets   Warn when a completed scan has no image metadata records.
+  --require-format F Warn when a completed scan has no metadata records of F (png, jpeg or webp).
   --min-assets N     Warn when a completed inventory has fewer than N records (1..20000, opt-in).
   --max-assets N     Warn when a completed inventory has more than N records (1..20000, opt-in).
   --max-entries N    Stop after at most N directory entries (1..20000, default 20000).
@@ -75,6 +77,8 @@ Aspect ratios use two positive decimal u32 values separated by a colon.
 The minimum edge cannot exceed the effective maximum edge (default 4096).
 --min-assets cannot exceed --max-entries or be combined with --require-assets.
 --max-assets cannot exceed --max-entries; --min-assets cannot exceed --max-assets.
+--require-format accepts one exact lowercase value. jpeg and webp require
+--jpeg and --webp respectively; it does not select additional formats.
 
 ROOT defaults to the current folder. Use ./scan or -- scan for a folder named
 scan, or ./--name for a folder whose name begins with '-'.
@@ -143,6 +147,17 @@ fn budget_value(value: Option<OsString>, flag: &str, maximum: u64) -> Result<u64
         .ok_or_else(error)
 }
 
+fn required_format_value(value: Option<OsString>) -> Result<ImageFormat, String> {
+    match value.as_deref().and_then(|value| value.to_str()) {
+        Some("png") => Ok(ImageFormat::Png),
+        Some("jpeg") => Ok(ImageFormat::Jpeg),
+        Some("webp") => Ok(ImageFormat::Webp),
+        _ => Err(usage_error(
+            "--require-format needs exactly one of png, jpeg or webp.",
+        )),
+    }
+}
+
 fn positive_pair(value: Option<OsString>, separator: char) -> Option<(NonZeroU32, NonZeroU32)> {
     let parse_side = |side: &str| {
         if side.is_empty() || !side.bytes().all(|b| b.is_ascii_digit()) {
@@ -209,6 +224,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
     let mut total_pixel_budget = None;
     let mut min_assets = None;
     let mut max_assets = None;
+    let mut required_format = None;
     let mut dimension_multiple = None;
     let mut aspect_ratio = None;
     let mut exact_dimensions = None;
@@ -283,6 +299,10 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
                 }
                 Some("--max-assets") if max_assets.is_none() => {
                     max_assets = Some(limit_value(args.next(), "--max-assets", MAX_ENTRIES)?);
+                    continue;
+                }
+                Some("--require-format") if required_format.is_none() => {
+                    required_format = Some(required_format_value(args.next())?);
                     continue;
                 }
                 Some("--require-assets") if !flags.require_assets => {
@@ -367,6 +387,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
                     | "--jpeg"
                     | "--webp"
                     | "--require-assets"
+                    | "--require-format"
                     | "--min-assets"
                     | "--max-assets"
                     | "--max-entries"
@@ -432,6 +453,15 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
             }
         }
     }
+    match required_format {
+        Some(ImageFormat::Jpeg) if !flags.jpeg => {
+            return Err(usage_error("--require-format jpeg needs --jpeg; the requirement does not select additional formats."));
+        }
+        Some(ImageFormat::Webp) if !flags.webp => {
+            return Err(usage_error("--require-format webp needs --webp; the requirement does not select additional formats."));
+        }
+        _ => (),
+    }
     let defaults = Budgets::default();
     let max_edge_pixels = edge_budget.unwrap_or(defaults.max_edge_pixels);
     if let Some(minimum) = min_edge_budget {
@@ -454,6 +484,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
             max_total_image_pixels: total_pixel_budget,
             min_assets,
             max_assets,
+            required_format,
             dimension_multiple,
             aspect_ratio,
             exact_dimensions,
@@ -741,6 +772,9 @@ fn scan_and_report(
         report.issues.push(issue);
     }
     if let Some(issue) = crate::policy::evaluate_max_assets(&report, budgets) {
+        report.issues.push(issue);
+    }
+    if let Some(issue) = crate::policy::evaluate_required_format(&report, budgets) {
         report.issues.push(issue);
     }
     // Only a completed scan can establish that its selected inventory is

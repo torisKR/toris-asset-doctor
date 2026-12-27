@@ -92,6 +92,19 @@ jobs:
           scan-options: |
             --max-entries
             1
+      - name: Gate a missing selected format through the actual composite action
+        id: preflight_required_format
+        continue-on-error: true
+        uses: ./.github/actions/preflight
+        env:
+          RUSTUP_TOOLCHAIN: '1.85.0'
+        with:
+          root: '-ci assets $(literal)'
+          report-format: json
+          scan-options: |
+            --webp
+            --require-format
+            webp
       - name: Verify actual action outcomes, report bytes, and untouched assets
         env:
           ACTION_CLEAN_OUTCOME: ${{ steps.preflight_clean.outcome }}
@@ -103,6 +116,9 @@ jobs:
           ACTION_INCOMPLETE_OUTCOME: ${{ steps.preflight_incomplete.outcome }}
           ACTION_INCOMPLETE_EXIT: ${{ steps.preflight_incomplete.outputs.exit-code }}
           ACTION_INCOMPLETE_REPORT: ${{ steps.preflight_incomplete.outputs.report-path }}
+          ACTION_REQUIRED_FORMAT_OUTCOME: ${{ steps.preflight_required_format.outcome }}
+          ACTION_REQUIRED_FORMAT_EXIT: ${{ steps.preflight_required_format.outputs.exit-code }}
+          ACTION_REQUIRED_FORMAT_REPORT: ${{ steps.preflight_required_format.outputs.report-path }}
         run: python tests/action_preflight.py --verify-hosted
 
   html-report:

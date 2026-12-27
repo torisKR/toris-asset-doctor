@@ -96,6 +96,23 @@ remain exit 2 without a final count-limit finding.
 
 For a project-specific lowercase naming convention, add `--lowercase-paths` on its own `scan-options` line. It reviews ASCII uppercase letters in relative inventoried asset paths, not the root name, and does not rename assets.
 
+To ensure a format is present even alongside other images, provide the selector
+and requirement as separate lines. The default nonempty gate can remain
+enabled; the two checks report distinct findings if both fail.
+
+```yaml
+with:
+  root: My Game/Textures
+  scan-options: |
+    --webp
+    --require-format
+    webp
+```
+
+`--require-format` accepts one lowercase value (`png`, `jpeg`, `webp`).
+JPEG and WebP require their corresponding selector; the requirement does not
+enable formats implicitly. See the [selected-format guide](BUDGETS.md#optional-selected-format-requirement).
+
 The action exposes two step outputs:
 
 - `exit-code`: `0` (complete, no findings), `1` (complete with findings), or

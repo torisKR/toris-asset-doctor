@@ -134,6 +134,42 @@ and does not emit an upper- or lower-count finding even if its observed
 subtotal already exceeds the maximum. HTML lists the configured upper bound
 in the settings panel. JSON schema, defaults and other findings are unchanged.
 
+## Optional selected-format requirement
+
+A mixed-format folder can pass the ordinary nonempty/count checks even if
+one expected format was never exported. To require at least one successful
+metadata record of a particular selected format:
+
+```sh
+toris-asset-doctor scan "My Game/UI" --require-format png --json
+toris-asset-doctor scan "My Game/Backgrounds" --jpeg --require-format jpeg --json
+toris-asset-doctor scan "My Game/Textures" --webp --require-format webp --json
+```
+
+`--require-format F` accepts exactly one lowercase value: `png`, `jpeg`
+(including both .jpg and .jpeg file extensions) or `webp` (static WebP only).
+PNG is always selected; JPEG and WebP must be selected explicitly with
+`--jpeg` and `--webp` respectively. The requirement never changes the scan
+scope. Repeated, unsupported, missing or unselected values fail before
+scanning (exit 2).
+
+A completed inventory with zero successfully inventoried metadata records of
+the required format adds one `ASSET_REQUIRED_FORMAT_MISSING` root warning
+(exit 1), even if other selected formats have records. A matching successful
+record satisfies this rule regardless of other warnings; malformed headers,
+unsupported animation, skipped entries and unselected data do not count.
+This checks format presence, not image decodability or the presence of a
+specific filename.
+
+The rule can coexist with `--require-assets`, `--min-assets`, `--max-assets`
+and image budgets. For example, an empty inventory with `--require-assets`
+and `--require-format png` reports both distinct requirement warnings.
+The existing conflict between `--min-assets` and `--require-assets` still
+applies. An incomplete scan does not establish absence and remains exit 2
+without a final selected-format finding. HTML lists the effective requirement
+in the settings panel. JSON schema, default output and other checks are
+unchanged.
+
 ## Optional complete-inventory file-byte budget
 
 For a project asset folder, review the sum of on-disk bytes of successfully

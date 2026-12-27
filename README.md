@@ -79,6 +79,7 @@ toris-asset-doctor scan "My Game/Assets" --json
 toris-asset-doctor scan "My Game/Assets" --summary
 toris-asset-doctor scan "My Game/Sprites" --dimensions
 toris-asset-doctor scan "My Game/Assets" --require-assets --json
+toris-asset-doctor scan "My Game/Textures" --webp --require-format webp --json
 toris-asset-doctor scan "My Game/Sprites" --min-assets 12 --json
 toris-asset-doctor scan "My Game/Sprites" --min-assets 12 --max-assets 12 --json
 toris-asset-doctor scan "My Game/Assets" --jpeg --max-total-file-bytes 52428800 --json
@@ -107,6 +108,8 @@ To spot inconsistent sprite, icon or texture sizes, use `--dimensions`. It repor
 | 2 | Scan incomplete, root could not be read, invalid usage, or report output failure. |
 
 Check the metadata count as well as the exit code: by default, a folder with no successfully read PNG metadata can exit 0. Add `--require-assets` in a required input folder to report `ASSET_INVENTORY_EMPTY` and exit 1 if its completed inventory is empty. With `--jpeg` or `--webp`, at least one successfully read record of any selected format suffices. To check a larger expected minimum inventory rather than just nonemptiness, use `--min-assets N` instead of `--require-assets`; it reports `ASSET_INVENTORY_SMALL` if fewer than N successfully read records are found in a completed scan. See the [minimum inventory guide](docs/BUDGETS.md#optional-minimum-inventory-count). To review unexpected extra inventory records, use `--max-assets N` (or combine with `--min-assets` for an inclusive expected range); a completed inventory above N reports `ASSET_INVENTORY_LARGE`. See the [maximum inventory guide](docs/BUDGETS.md#optional-maximum-inventory-count). An incomplete scan remains exit 2; existing findings are preserved. When used as a CI step, exit 1 deliberately marks that step unsuccessful. Review the findings against your project's actual needs. Treat exit 2 as incomplete or invalid, not as a clean scan.
+
+To require a specific selected format even if other images are present, use `--require-format png`, `--jpeg --require-format jpeg` or `--webp --require-format webp`. A completed inventory with no successful metadata records of that format adds `ASSET_REQUIRED_FORMAT_MISSING`. It accepts one lowercase value and never enables a new format implicitly. See the [selected-format requirement guide](docs/BUDGETS.md#optional-selected-format-requirement).
 
 For GitHub Actions and projects with multiple asset inputs, see the [build-input guide](docs/BUILD_INPUTS.md).
 

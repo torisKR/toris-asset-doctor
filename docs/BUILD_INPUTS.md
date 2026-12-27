@@ -93,11 +93,14 @@ be an `.exe`). The script validates the manifest before creating outputs.
 | `options` | Array of literal scan arguments (default `[]`). Each flag and its value is a separate string. |
 
 Options accept the documented format selectors `--jpeg`, `--webp` and the
-numeric scan, budget and alignment options from this source revision. The
-example rejects unknown or repeated flags, malformed option values, extra
-roots, `--`, help/version and output/presence selectors; use the manifest
-fields instead. The scanner still validates ranges and policy interactions.
-`--power-of-two` and `--lowercase-paths` are valueless flags. The latter reviews uppercase ASCII letters in successfully inventoried relative asset paths, without renaming them or checking the scan root name. For a minimum count greater than or
+scan, budget, alignment and selected-format options from this source revision.
+The example rejects unknown or repeated flags, malformed option values, extra
+roots, `--`, help/version, output selectors and `--require-assets`; use the
+manifest fields instead. The scanner still validates ranges and policy
+interactions.
+`--power-of-two` and `--lowercase-paths` are valueless flags. The latter reviews
+uppercase ASCII letters in successfully inventoried relative asset paths,
+without renaming them or checking the scan root name. For a minimum count greater than or
 equal to one, choose `--min-assets N` with explicit `"require_assets": false`.
 Omitting that field or leaving it true combines incompatible presence flags;
 the scanner rejects that root with exit 2, without silently disabling either
@@ -110,6 +113,11 @@ effective `--max-entries`; reversed bounds are invalid usage (exit 2).
 A complete inventory below the minimum or above the maximum produces a
 finding, while an incomplete scan remains exit 2 without a final count-limit
 finding.
+To require an expected format, use an options array such as
+`["--webp", "--require-format", "webp"]`. The requirement accepts one lowercase
+value (`png`, `jpeg`, `webp`), and JPEG/WebP require explicit selection. It can
+coexist with the default overall presence check; an incomplete scan does not
+produce a final selected-format finding.
 No shell is used to invoke the scanner. See the [budget guide](BUDGETS.md).
 
 ### Reports and exit status
@@ -129,7 +137,8 @@ array with each ID, input path, report format, effective `exit_code`, actual
 `null` if it could not be created), and `report_bytes` (or `null` if unknown).
 `json_matches_status` is true if a nonempty JSON report passed the expected
 schema/completeness/status checks (including configured minimum and maximum
-inventory counts for successful JSON scans), false if checked but invalid, and `null`
+inventory counts and selected-format presence for successful JSON scans),
+false if checked but invalid, and `null`
 if not checked (including HTML and summary reports). This is a consistency
 check, not full image or JSON asset-schema validation.
 
