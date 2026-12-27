@@ -69,19 +69,24 @@ impl Default for Budgets {
     }
 }
 
-/// A whole-inventory finding requires a completed scan. File sizes come
-/// from successfully read selected asset metadata, counted once per path.
+/// Sum observed file lengths once per successfully inventoried selected path.
 /// Even a full capped inventory (20,000 entries with u64 byte sizes) fits
 /// comfortably in u128; checked addition keeps this invariant explicit.
+/// For an incomplete inventory this is a subtotal.
+pub(crate) fn observed_total_file_bytes(assets: &[Asset]) -> u128 {
+    assets.iter().fold(0_u128, |sum, asset| {
+        sum.checked_add(u128::from(asset.bytes))
+            .expect("bounded metadata inventory fits in u128")
+    })
+}
+
+/// A whole-inventory finding requires a completed scan.
 pub fn evaluate_total_file_bytes(report: &ScanReport, budgets: &Budgets) -> Option<Issue> {
     let maximum = budgets.max_total_file_bytes?;
     if !report.complete {
         return None;
     }
-    let total = report.assets.iter().fold(0_u128, |sum, asset| {
-        sum.checked_add(u128::from(asset.bytes))
-            .expect("bounded metadata inventory fits in u128")
-    });
+    let total = observed_total_file_bytes(&report.assets);
     if total <= u128::from(maximum) {
         return None;
     }
@@ -397,8 +402,16 @@ mod tests {
             assets: vec![asset("a.png", 1, 1, u64::MAX)],
             ..ScanReport::default()
         };
+        assert_eq!(
+            observed_total_file_bytes(&report.assets),
+            u128::from(u64::MAX)
+        );
         assert!(evaluate_total_file_bytes(&report, &budgets).is_none());
         report.assets.push(asset("b.png", 1, 1, 1));
+        assert_eq!(
+            observed_total_file_bytes(&report.assets),
+            u128::from(u64::MAX) + 1
+        );
         let over = evaluate_total_file_bytes(&report, &budgets).unwrap();
         assert_eq!(
             (over.severity, over.code, over.path.as_str()),
@@ -411,9 +424,16 @@ mod tests {
             .message
             .contains("36893488147419103230 bytes on disk"));
         report.complete = false;
+        assert_eq!(
+            observed_total_file_bytes(&report.assets),
+            2 * u128::from(u64::MAX)
+        );
         assert!(evaluate_total_file_bytes(&report, &budgets).is_none());
         report.complete = true;
         assert!(evaluate_total_file_bytes(&report, &Budgets::default()).is_none());
+        report.assets.clear();
+        assert_eq!(observed_total_file_bytes(&report.assets), 0);
+        assert!(evaluate_total_file_bytes(&report, &budgets).is_none());
     }
 
     #[test]

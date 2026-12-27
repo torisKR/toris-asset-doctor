@@ -123,9 +123,73 @@ def remove_settings(html):
     return html[:start] + html[end:]
 
 
+BYTE_FLAG = "--max-total-file-bytes"
+BYTE_ID = "total-file-bytes-summary"
+BYTE_NOTE = ("Sum of file lengths for each successfully inventoried selected path, "
+             "not unique disk storage or installed size.")
+
+
+def byte_summary_values(report, maximum):
+    total = sum(asset["bytes"] for asset in report["assets"])
+    if not report["complete"]:
+        label = "subtotal"
+        result = "Observed subset only — scan incomplete; no final total-budget result."
+    elif total > maximum:
+        label = "total"
+        result = "Above the configured maximum for this rule."
+    elif total == maximum:
+        label = "total"
+        result = "At the configured maximum (equality allowed for this rule)."
+    else:
+        label = "total"
+        result = "Below the configured maximum for this rule."
+    return total, label, result
+
+
+def without_byte_summary(html, report, maximum):
+    marker = f'id="{BYTE_ID}"'.encode()
+    assert html.count(marker) == int(maximum is not None)
+    if maximum is None:
+        return html
+    total, label, result = byte_summary_values(report, maximum)
+    paragraph = (
+        f'<p class="hint" id="{BYTE_ID}"><strong>Observed file-byte {label}:</strong> '
+        f'<code class="number observed-total-file-bytes">{total}</code> bytes. '
+        f'<strong>Configured maximum:</strong> '
+        f'<code class="number configured-total-file-bytes">{maximum}</code> bytes. '
+        f'{result} {BYTE_NOTE}</p>'
+    ).encode()
+    assert html.count(paragraph) == 1
+    return html.replace(paragraph, b"", 1)
+
+
+def assert_byte_summary(page, report, maximum):
+    summary = page.locator(f".policy-settings #{BYTE_ID}")
+    count = int(maximum is not None)
+    expect(page.locator(f"#{BYTE_ID}")).to_have_count(count)
+    expect(summary).to_have_count(count)
+    if maximum is None:
+        return
+    total, label, result = byte_summary_values(report, maximum)
+    expect(summary).to_be_visible()
+    assert summary.locator("strong").all_text_contents() == [
+        f"Observed file-byte {label}:", "Configured maximum:"]
+    expect(summary.locator(".observed-total-file-bytes")).to_have_text(str(total))
+    expect(summary.locator(".configured-total-file-bytes")).to_have_text(str(maximum))
+    expect(summary).to_have_text(
+        f"Observed file-byte {label}: {total} bytes. Configured maximum: {maximum} bytes. "
+        f"{result} {BYTE_NOTE}"
+    )
+    expect(summary.locator("a, button, input, summary, [tabindex]")).to_have_count(0)
+    assert summary.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+
 def assert_settings(page, expected, report):
     panel = page.get_by_role("region", name="Configured scan settings")
     expect(panel).to_have_count(int(expected is not None))
+    maximum = next((int(value) for name, value in (expected or []) if name == BYTE_FLAG), None)
+    assert_byte_summary(page, report, maximum)
     if expected is None:
         return None, 0
     expect(panel).to_be_visible()
@@ -159,9 +223,9 @@ def assert_settings(page, expected, report):
         CONTRAST_JS, ".policy-settings h2, .policy-settings .hint, "
         ".policy-settings th, .policy-settings td, .policy-settings code",
     )
-    # Aggregate pixels have a single extra hint and two number codes;
-    # keep exact coverage of every existing setting and all extra text.
-    extra = 3 if any(name == "--max-total-image-pixels" for name, _ in expected) else 0
+    # Each selected aggregate rule has one additional hint and two number
+    # codes; keep exact coverage of every existing setting and all extra text.
+    extra = 3 * sum(name in (BYTE_FLAG, "--max-total-image-pixels") for name, _ in expected)
     assert len(ratios) == 4 + 4 * len(rows) + extra, ratios
     assert all(ratio >= 4.5 for _, ratio in ratios), ratios
     return min(ratio for _, ratio in ratios), len(rows)
