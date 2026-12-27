@@ -299,6 +299,55 @@ fn opted_in_jpeg_paths_use_the_same_literal_path_note() {
 }
 
 #[test]
+fn finding_code_shortcut_is_html_only_and_exists_only_with_findings() {
+    let f = Fixture::new();
+    let root = f.0.join("assets");
+    fs::create_dir(&root).unwrap();
+    let shortcut = r##"<a class="finding-code-jump" href="#finding-code-title">Finding codes</a>"##;
+    let target = r#"<h3 id="finding-code-title" tabindex="-1">Observed findings by code</h3>"#;
+
+    let empty = f.html(&["scan", "assets", "--html"], 0);
+    fs::write(root.join("valid.png"), header(16, 16)).unwrap();
+    let clean = f.html(&["scan", "assets", "--html"], 0);
+    for html in [empty, clean] {
+        assert!(!html.contains(shortcut));
+        assert!(!html.contains(target));
+    }
+    fs::write(root.join("bad.png"), b"bad").unwrap();
+    for (name, code) in [("assets", 1), ("missing", 2)] {
+        let html = f.html(&["scan", name, "--html"], code);
+        assert_eq!(html.matches(shortcut).count(), 1);
+        assert_eq!(html.matches(target).count(), 1);
+        let nav = html
+            .split_once(r#"<nav class="jump" aria-label="Report sections">"#)
+            .unwrap()
+            .1
+            .split_once("</nav>")
+            .unwrap()
+            .0;
+        let anchors: Vec<_> = nav
+            .split(r#"href=""#)
+            .skip(1)
+            .map(|rest| rest.split_once('"').unwrap().0)
+            .collect();
+        assert_eq!(
+            anchors,
+            [
+                "#error-findings",
+                "#warning-findings",
+                "#inventory",
+                "#finding-code-title"
+            ]
+        );
+        for args in [&["scan", name][..], &["scan", name, "--json"][..]] {
+            let output = String::from_utf8(f.run(args, code).stdout).unwrap();
+            assert!(!output.contains("Finding codes"));
+            assert!(!output.contains("finding-code-title"));
+        }
+    }
+}
+
+#[test]
 fn long_section_return_links_are_independent_and_html_only() {
     let f = Fixture::new();
     let link =

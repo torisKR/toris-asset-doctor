@@ -165,6 +165,8 @@ def check_page(page, report, expected, url, code):
     inventory = "PNG/JPEG inventory" if report["schema_version"] == 3 else "PNG inventory"
     targets = [page.get_by_role("link", name=label, exact=False)
                for label in ("Errors", "Warnings", inventory)]
+    if report["issues"]:
+        targets.append(page.get_by_role("link", name="Finding codes", exact=True))
     targets += [page.locator("#error-findings summary"), page.locator("#warning-findings summary")]
     if rank_details.count():
         targets += [rank_details.locator("summary")]

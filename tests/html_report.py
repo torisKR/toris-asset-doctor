@@ -229,7 +229,8 @@ def assert_dom(page, report, status):
     expect(page.locator("script, img, svg, iframe, object, embed, link, [onload], [onerror]")).to_have_count(0)
     assert page.locator("style").count() == 1
     assert [a.get_attribute("href") for a in page.locator("a[href]").all()] == [
-        "#error-findings", "#warning-findings", "#inventory"]
+        "#error-findings", "#warning-findings", "#inventory",
+        *(["#finding-code-title"] if report["issues"] else [])]
     assert page.locator('meta[name="referrer"]').get_attribute("content") == "no-referrer"
     assert "\ufeff" not in page.locator("main").text_content()
     assert page.locator('meta[http-equiv="Content-Security-Policy"]').get_attribute("content") == (
@@ -355,6 +356,7 @@ def check_long_navigation(browser, base, binary):
             ]
             assert [a.get_attribute("href") for a in page.locator("a[href]").all()] == [
                 "#error-findings", "#warning-findings", "#inventory",
+                *(["#finding-code-title"] if report["issues"] else []),
                 *(["#report-title"] * sum(count >= 20 for count in counts)),
             ]
             # Combine the new ranking disclosure and original return action
