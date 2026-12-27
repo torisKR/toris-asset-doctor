@@ -39,6 +39,67 @@ jobs:
         run: python tests/webp_contract.py
       - name: Check terminal and JSON report agreement from the actual release binary
         run: python tests/terminal_contract.py
+      - name: Exercise source-action wrapper and literal inputs
+        if: runner.os == 'Linux'
+        env:
+          RUSTUP_TOOLCHAIN: '1.85.0'
+        run: python tests/action_preflight.py
+      - name: Prepare caller input with literal spaces and punctuation
+        run: python tests/action_preflight.py --prepare-hosted
+      - name: Gate a clean asset directory through the actual composite action
+        id: preflight_clean
+        uses: ./.github/actions/preflight
+        env:
+          RUSTUP_TOOLCHAIN: '1.85.0'
+          CARGO_BUILD_TARGET: inapplicable-app-target
+        with:
+          root: '-ci assets $(literal)'
+          require-assets: 'false'
+          scan-options: |
+            --max-edge-pixels
+            4096
+            --aspect-ratio
+            1:1
+            --min-assets
+            2
+            --power-of-two
+      - name: Gate a directory with findings through the actual composite action
+        id: preflight_findings
+        continue-on-error: true
+        uses: ./.github/actions/preflight
+        env:
+          RUSTUP_TOOLCHAIN: '1.85.0'
+        with:
+          root: examples/demo/oversized
+          report-format: json
+          scan-options: |
+            --max-edge-pixels
+            8192
+            --power-of-two
+      - name: Gate an incomplete scan through the actual composite action
+        id: preflight_incomplete
+        continue-on-error: true
+        uses: ./.github/actions/preflight
+        env:
+          RUSTUP_TOOLCHAIN: '1.85.0'
+        with:
+          root: '-ci assets $(literal)'
+          report-format: json
+          scan-options: |
+            --max-entries
+            1
+      - name: Verify actual action outcomes, report bytes, and untouched assets
+        env:
+          ACTION_CLEAN_OUTCOME: ${{ steps.preflight_clean.outcome }}
+          ACTION_CLEAN_EXIT: ${{ steps.preflight_clean.outputs.exit-code }}
+          ACTION_CLEAN_REPORT: ${{ steps.preflight_clean.outputs.report-path }}
+          ACTION_FINDINGS_OUTCOME: ${{ steps.preflight_findings.outcome }}
+          ACTION_FINDINGS_EXIT: ${{ steps.preflight_findings.outputs.exit-code }}
+          ACTION_FINDINGS_REPORT: ${{ steps.preflight_findings.outputs.report-path }}
+          ACTION_INCOMPLETE_OUTCOME: ${{ steps.preflight_incomplete.outcome }}
+          ACTION_INCOMPLETE_EXIT: ${{ steps.preflight_incomplete.outputs.exit-code }}
+          ACTION_INCOMPLETE_REPORT: ${{ steps.preflight_incomplete.outputs.report-path }}
+        run: python tests/action_preflight.py --verify-hosted
 
   html-report:
     name: Offline HTML (Chromium)
