@@ -25,8 +25,9 @@ were read successfully. This covers empty, wrong-format and invalid-only
 folders without replacing existing file-level findings; it does not imply
 that no matching filenames exist. Incomplete scans still exit 2, with no
 new empty-inventory finding. By default, the empty-inventory rule is off.
-With `--jpeg`, one successfully inventoried PNG **or** JPEG satisfies it;
-use a PNG-only scan when a PNG is specifically required. This is a metadata
+With `--jpeg` or `--webp`, one successfully inventoried record of any
+selected format satisfies it; use a PNG-only scan when a PNG is
+specifically required. This is a metadata
 presence check, not complete image validation.
 
 The example below uses Python 3's standard library to scan two roots that

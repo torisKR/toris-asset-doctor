@@ -35,6 +35,8 @@ jobs:
         run: cargo +1.85.0 build --release --locked --offline
       - name: Decode and check reports from the actual release binary
         run: python tests/json_contract.py
+      - name: Check static WebP schema and metadata from the actual release binary
+        run: python tests/webp_contract.py
 
   html-report:
     name: Offline HTML (Chromium)

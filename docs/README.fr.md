@@ -37,6 +37,6 @@ Les chemins relatifs PNG incompatibles avec les chemins Windows ordinaires (cara
 
 Les limites par défaut et maximales sont de 20 000 entrées et une profondeur de 32. Les liens symboliques et points d'analyse NTFS (reparse points) statiques ne sont pas suivis. Le décodage intégral des pixels, le contrôle CRC, la détection d'images en double et la certification pour les boutiques d'applications ne sont pas pris en charge. Utilisez un dossier de confiance qui ne change pas pendant l'analyse.
 
-L’option `--jpeg` ajoute les en-têtes de trame JPEG et leurs dimensions encodées à l’analyse PNG (sans rotation EXIF ni décodage complet). La sortie PNG par défaut reste inchangée ; le JSON de ce mode utilise le schéma 3. WebP, SVG et les autres formats ne sont pas vérifiés. Voir le [guide JPEG (en anglais)](JPEG.md).
+L’option `--jpeg` ajoute les en-têtes de trame JPEG et leurs dimensions encodées à l’analyse PNG (sans rotation EXIF ni décodage complet). La sortie PNG par défaut reste inchangée ; le JSON de ce mode utilise le schéma 3. Voir le [guide JPEG (en anglais)](JPEG.md). L’option distincte `--webp` permet de vérifier les métadonnées WebP statiques et utilise le schéma JSON 4. Les WebP animés, SVG et autres formats ne sont pas pris en charge. Voir le [guide WebP (en anglais)](WEBP.md).
 
 Voir le [guide en anglais](../README.md) pour les options et détails. [Contribuer](../CONTRIBUTING.md) · [Licence MIT](../LICENSE)

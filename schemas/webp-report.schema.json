@@ -1,0 +1,213 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Toris Asset Doctor optional static WebP scan report (schema 4)",
+  "description": "Opt-in --webp JSON metadata report, with PNG and optional JPEG. Encoded dimensions and observed on-disk file bytes. Invalid command or output failure may produce no report.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "complete",
+    "entries_seen",
+    "selected_formats",
+    "assets",
+    "issues"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "const": 4
+    },
+    "complete": {
+      "type": "boolean"
+    },
+    "entries_seen": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 20000
+    },
+    "selected_formats": {
+      "enum": [
+        [
+          "png",
+          "webp"
+        ],
+        [
+          "png",
+          "jpeg",
+          "webp"
+        ]
+      ]
+    },
+    "assets": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/formattedAsset"
+      }
+    },
+    "issues": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/issue"
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "selected_formats": {
+            "const": [
+              "png",
+              "webp"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "assets": {
+            "items": {
+              "properties": {
+                "format": {
+                  "enum": [
+                    "png",
+                    "webp"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "formattedAsset": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "format",
+        "width",
+        "height",
+        "bytes"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "format": {
+          "enum": [
+            "png",
+            "jpeg",
+            "webp"
+          ]
+        },
+        "width": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "bytes": {
+          "type": "integer",
+          "minimum": 15,
+          "maximum": 18446744073709551615
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "format": {
+                "const": "png"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "bytes": {
+                "minimum": 33
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "format": {
+                "const": "jpeg"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "width": {
+                "maximum": 65535
+              },
+              "height": {
+                "maximum": 65535
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "format": {
+                "const": "webp"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "width": {
+                "maximum": 16384
+              },
+              "height": {
+                "maximum": 16384
+              },
+              "bytes": {
+                "minimum": 26,
+                "maximum": 4294967294
+              }
+            }
+          }
+        }
+      ]
+    },
+    "issue": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "severity",
+        "code",
+        "path",
+        "message"
+      ],
+      "properties": {
+        "severity": {
+          "enum": [
+            "error",
+            "warning"
+          ]
+        },
+        "code": {
+          "type": "string",
+          "minLength": 1
+        },
+        "path": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

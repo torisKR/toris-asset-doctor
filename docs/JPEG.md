@@ -21,7 +21,7 @@ PNG checks still inspect the signature/IHDR only, without CRC validation.
 Frames needing DNL to supply height later, differential/hierarchical frames,
 and unknown extension markers are unsupported. A reported frame header is
 not proof that a JPEG decoder will accept the file or display the intended
-image. WebP, HEIC and other formats remain out of scope.
+image. Static WebP inspection is separately available with [`--webp`](WEBP.md); HEIC and other formats remain out of scope.
 
 Inspection is capped **per file** at a 1 MiB maximum header offset, 1024
 markers (including the frame marker), and 4096 extra fill bytes.
@@ -57,11 +57,11 @@ toris-asset-doctor scan "My Game/Assets" --jpeg --json > image-preflight.json
 toris-asset-doctor scan "My Game/Assets" --jpeg --html > image-preflight.html
 ```
 
-Redirect reports outside the scanned folder. See the [offline HTML report guide](HTML_REPORT.md) for report privacy and preserving exit status. With `--jpeg --json`, schema
+Redirect reports outside the scanned folder. See the [offline HTML report guide](HTML_REPORT.md) for report privacy and preserving exit status. With `--jpeg --json` (without `--webp`), schema
 version **3** adds `format` (`"png"` or `"jpeg"`) to each asset record,
 including PNG records; dimensions are encoded and sizes are on-disk bytes.
 The schema version remains 3 for empty/incomplete scans. Default PNG reports
-still use schema 1. See the [schema 3 contract](../schemas/jpeg-report.schema.json).
+still use schema 1. Explicit `--webp` selects schema 4 instead. See the [schema 3 contract](../schemas/jpeg-report.schema.json).
 Text and offline HTML label the selected scope; HTML also labels each asset's
 format. The mixed scan is metadata-only; no duplicate comparison is available
 in this scope. Combining `--jpeg` with `--duplicates` is a usage error before

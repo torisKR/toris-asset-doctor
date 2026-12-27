@@ -25,14 +25,13 @@ Pass positive decimal integers without signs, separators, suffixes or
 fractions. Equality is allowed; an image may exceed more than one budget.
 Omit each option independently to keep its default. These options apply to
 all successfully inventoried formats (PNG by default, plus JPEG with
-`--jpeg`). They do not add format support, change which directories are
+`--jpeg` and static WebP with `--webp`). They do not add format support, change which directories are
 scanned, or alter the entry/depth caps.
 
 The existing PNG/JPEG `*_DIMENSION_LARGE` and `*_FILE_LARGE` warning
 codes are reused with the selected threshold in the message.
 `--max-image-pixels` adds `PNG_PIXEL_COUNT_LARGE` or
-`JPEG_PIXEL_COUNT_LARGE` only when selected and exceeded. JSON keeps its
-existing structure (schema 1 for PNG only, schema 3 for mixed scans);
+`JPEG_PIXEL_COUNT_LARGE` or `WEBP_PIXEL_COUNT_LARGE` only when selected and exceeded. WebP also uses corresponding dimension and file-size codes. JSON keeps the selected structure (schema 1 for PNG only, schema 3 with JPEG only opt-in, schema 4 when WebP is selected);
 text and offline HTML include the same findings. Keep the command's
 chosen flags with exported reports if you need to reproduce or audit a
 scan: the report does not contain a separate budget configuration field.
@@ -81,7 +80,7 @@ Use two positive decimal integers (1–4294967295 each) separated by lowercase
 rectangular size is allowed. An image exactly equal to the cell size or
 containing an exact integer number of cells along both axes passes this
 check. An image with a remainder on either axis receives one
-`PNG_DIMENSION_MISALIGNED` or `JPEG_DIMENSION_MISALIGNED` warning,
+`PNG_DIMENSION_MISALIGNED`, `JPEG_DIMENSION_MISALIGNED`, or `WEBP_DIMENSION_MISALIGNED` warning,
 including both remainders. This rule is independent of the size thresholds
 above and is off by default. In the example, `--require-assets` also reports
 a completed empty inventory; omit that flag if an empty folder is expected.
