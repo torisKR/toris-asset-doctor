@@ -20,6 +20,7 @@ Examples:
   toris-asset-doctor scan ./assets --json
   toris-asset-doctor scan ./assets --summary
   toris-asset-doctor scan ./assets --require-assets --json
+  toris-asset-doctor scan ./assets --min-assets 12 --json
   toris-asset-doctor scan ./assets --html > asset-report.html
   toris-asset-doctor scan ./assets --jpeg --json
   toris-asset-doctor scan ./assets --webp --json
@@ -39,6 +40,7 @@ Options:
   --jpeg             Add .jpg/.jpeg encoded frame metadata (opt-in).
   --webp             Add static .webp encoded metadata (opt-in).
   --require-assets   Warn when a completed scan has no image metadata records.
+  --min-assets N     Warn when a completed inventory has fewer than N records (1..20000, opt-in).
   --max-entries N    Stop after at most N directory entries (1..20000, default 20000).
   --max-depth N      Limit directory recursion (1..32, default 32).
   --max-edge-pixels N  Review sides over N pixels (default 4096).
@@ -64,6 +66,7 @@ Dimension multiples use two positive decimal u32 values separated by lowercase x
 Exact dimensions use two positive decimal u32 values separated by lowercase x.
 Aspect ratios use two positive decimal u32 values separated by a colon.
 The minimum edge cannot exceed the effective maximum edge (default 4096).
+--min-assets cannot exceed --max-entries or be combined with --require-assets.
 
 ROOT defaults to the current folder. Use ./scan or -- scan for a folder named
 scan, or ./--name for a folder whose name begins with '-'.
@@ -195,6 +198,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
     let mut pixel_budget = None;
     let mut total_file_budget = None;
     let mut total_pixel_budget = None;
+    let mut min_assets = None;
     let mut dimension_multiple = None;
     let mut aspect_ratio = None;
     let mut exact_dimensions = None;
@@ -246,6 +250,10 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
                 }
                 Some("--webp") if !flags.webp => {
                     flags.webp = true;
+                    continue;
+                }
+                Some("--min-assets") if min_assets.is_none() => {
+                    min_assets = Some(limit_value(args.next(), "--min-assets", MAX_ENTRIES)?);
                     continue;
                 }
                 Some("--require-assets") if !flags.require_assets => {
@@ -325,6 +333,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
                     | "--jpeg"
                     | "--webp"
                     | "--require-assets"
+                    | "--min-assets"
                     | "--max-entries"
                     | "--max-depth"
                     | "--max-edge-pixels"
@@ -359,6 +368,19 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
             return Err(usage_error("-- must be followed by exactly one path."));
         }
     }
+    if let Some(minimum) = min_assets {
+        if flags.require_assets {
+            return Err(usage_error(
+                "Choose either --min-assets or --require-assets, not both.",
+            ));
+        }
+        if minimum > limits.max_entries {
+            return Err(usage_error(format!(
+                "--min-assets ({minimum}) cannot exceed the effective --max-entries ({}).",
+                limits.max_entries
+            )));
+        }
+    }
     let defaults = Budgets::default();
     let max_edge_pixels = edge_budget.unwrap_or(defaults.max_edge_pixels);
     if let Some(minimum) = min_edge_budget {
@@ -379,6 +401,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
             max_image_pixels: pixel_budget,
             max_total_file_bytes: total_file_budget,
             max_total_image_pixels: total_pixel_budget,
+            min_assets,
             dimension_multiple,
             aspect_ratio,
             exact_dimensions,
@@ -659,6 +682,9 @@ fn scan_and_report(
         report.issues.push(issue);
     }
     if let Some(issue) = crate::policy::evaluate_total_image_pixels(&report, budgets) {
+        report.issues.push(issue);
+    }
+    if let Some(issue) = crate::policy::evaluate_min_assets(&report, budgets) {
         report.issues.push(issue);
     }
     // Only a completed scan can establish that its selected inventory is

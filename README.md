@@ -78,6 +78,7 @@ The optional `--jpeg` flag adds JPEG frame-header metadata and encoded dimension
 toris-asset-doctor scan "My Game/Assets" --json
 toris-asset-doctor scan "My Game/Assets" --summary
 toris-asset-doctor scan "My Game/Assets" --require-assets --json
+toris-asset-doctor scan "My Game/Sprites" --min-assets 12 --json
 toris-asset-doctor scan "My Game/Assets" --jpeg --max-total-file-bytes 52428800 --json
 toris-asset-doctor scan "My Game/Assets" --webp --jpeg --json
 toris-asset-doctor scan "My Game/Assets" --max-entries 5000 --max-depth 16
@@ -98,7 +99,7 @@ The normal output is for people; for the default PNG-only scan, `--json` produce
 | 1 | Scan completed with one or more findings. |
 | 2 | Scan incomplete, root could not be read, invalid usage, or report output failure. |
 
-Check the metadata count as well as the exit code: by default, a folder with no successfully read PNG metadata can exit 0. Add `--require-assets` in a required input folder to report `ASSET_INVENTORY_EMPTY` and exit 1 if its completed inventory is empty. With `--jpeg` or `--webp`, at least one successfully read record of any selected format suffices. An incomplete scan remains exit 2; existing findings are preserved. When used as a CI step, exit 1 deliberately marks that step unsuccessful. Review the findings against your project's actual needs. Treat exit 2 as incomplete or invalid, not as a clean scan.
+Check the metadata count as well as the exit code: by default, a folder with no successfully read PNG metadata can exit 0. Add `--require-assets` in a required input folder to report `ASSET_INVENTORY_EMPTY` and exit 1 if its completed inventory is empty. With `--jpeg` or `--webp`, at least one successfully read record of any selected format suffices. To check a larger expected minimum inventory rather than just nonemptiness, use `--min-assets N` instead of `--require-assets`; it reports `ASSET_INVENTORY_SMALL` if fewer than N successfully read records are found in a completed scan. See the [minimum inventory guide](docs/BUDGETS.md#optional-minimum-inventory-count). An incomplete scan remains exit 2; existing findings are preserved. When used as a CI step, exit 1 deliberately marks that step unsuccessful. Review the findings against your project's actual needs. Treat exit 2 as incomplete or invalid, not as a clean scan.
 
 ### Scan scope and safety
 

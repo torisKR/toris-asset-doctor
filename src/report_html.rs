@@ -388,6 +388,12 @@ fn configured_settings(
             out,
             " The scan was incomplete: these values do not show that all checks ran. Whole-inventory byte and required-asset findings require a completed scan."
         )?;
+        if budgets.min_assets.is_some() {
+            write!(
+                out,
+                " The minimum inventory count also requires a completed scan."
+            )?;
+        }
         if budgets.max_total_image_pixels.is_some() {
             write!(
                 out,
@@ -438,6 +444,9 @@ fn configured_settings(
     }
     if budgets.power_of_two {
         setting(out, "--power-of-two", "Enabled")?;
+    }
+    if let Some(value) = budgets.min_assets {
+        setting(out, "--min-assets", value)?;
     }
     if require_assets {
         setting(out, "--require-assets", "Enabled")?;
