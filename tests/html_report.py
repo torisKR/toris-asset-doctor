@@ -142,6 +142,10 @@ def display_path(path):
     return path.replace("\ufeff", r"\u{feff}")
 
 
+def format_label(kind):
+    return "WebP" if kind == "webp" else kind.upper()
+
+
 def assert_rankings(page, report):
     details = page.locator("#inventory .rank-details")
     assets = report["assets"]
@@ -166,8 +170,8 @@ def assert_rankings(page, report):
         for row, asset in zip(rows.all(), expected):
             assert row.locator(".path").text_content() == display_path(asset["path"])
             assert row.locator(".rank-value").text_content() == label(asset)
-            if report["schema_version"] == 3:
-                assert row.locator(".badge.format").text_content() == asset["format"].upper()
+            if report["schema_version"] in (3, 4):
+                assert row.locator(".badge.format").text_content() == format_label(asset["format"])
             else:
                 expect(row.locator(".badge.format")).to_have_count(0)
             if "\u200b" in asset["path"]:

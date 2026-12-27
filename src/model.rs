@@ -22,6 +22,7 @@ impl Default for Limits {
 pub enum ImageFormat {
     Png,
     Jpeg,
+    Webp,
 }
 
 impl ImageFormat {
@@ -29,6 +30,7 @@ impl ImageFormat {
         match self {
             Self::Png => "PNG",
             Self::Jpeg => "JPEG",
+            Self::Webp => "WebP",
         }
     }
 
@@ -36,6 +38,7 @@ impl ImageFormat {
         match self {
             Self::Png => "png",
             Self::Jpeg => "jpeg",
+            Self::Webp => "webp",
         }
     }
 }
@@ -99,6 +102,7 @@ impl Issue {
 pub struct ScanReport {
     /// The selected scan scope, even when no asset metadata could be read.
     pub include_jpeg: bool,
+    pub include_webp: bool,
     pub assets: Vec<Asset>,
     pub issues: Vec<Issue>,
     pub complete: bool,
@@ -109,6 +113,7 @@ impl Default for ScanReport {
     fn default() -> Self {
         Self {
             include_jpeg: false,
+            include_webp: false,
             assets: Vec::new(),
             issues: Vec::new(),
             complete: true,
@@ -118,6 +123,30 @@ impl Default for ScanReport {
 }
 
 impl ScanReport {
+    /// Deterministic selected-format order, including zero-record formats.
+    pub fn selected_formats(&self) -> &'static [ImageFormat] {
+        use ImageFormat::{Jpeg, Png, Webp};
+        match (self.include_jpeg, self.include_webp) {
+            (false, false) => &[Png],
+            (true, false) => &[Png, Jpeg],
+            (false, true) => &[Png, Webp],
+            (true, true) => &[Png, Jpeg, Webp],
+        }
+    }
+
+    pub fn scope(&self) -> &'static str {
+        match (self.include_jpeg, self.include_webp) {
+            (false, false) => "PNG",
+            (true, false) => "PNG/JPEG",
+            (false, true) => "PNG/WebP",
+            (true, true) => "PNG/JPEG/WebP",
+        }
+    }
+
+    pub fn explicit_formats(&self) -> bool {
+        self.include_jpeg || self.include_webp
+    }
+
     pub fn sort(&mut self) {
         self.assets.sort_by(|a, b| a.path.cmp(&b.path));
         self.issues.sort_by(|a, b| {

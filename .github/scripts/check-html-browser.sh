@@ -40,10 +40,12 @@ if [[ "$observed" != "Google Chrome for Testing $version" ]]; then
     exit 1
 fi
 
-# Both tests open the actual release CLI reports as local file:// pages.
+# Tests open actual release CLI reports as local file:// pages.
 # The optional historical --baseline is for one-off compatibility reviews,
 # not a permanent constraint on future intentional changes to the report.
 "$python" -B tests/html_report.py --chromium-executable "$browser"
 "$python" -B tests/html_path_note.py --chromium-executable "$browser"
 "$python" -B tests/html_appearance.py --chromium-executable "$browser"
 "$python" -B tests/html_format_summary.py --chromium-executable "$browser"
+
+"$python" -B tests/html_webp.py --chromium-executable "$browser"

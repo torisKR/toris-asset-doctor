@@ -16,7 +16,7 @@ from playwright.sync_api import expect, sync_playwright
 
 from html_appearance import CONTRAST_JS, assert_palette, keyboard_and_hover
 from html_report import (
-    JPEG_FIXTURES, assert_rankings, fixtures, png, put, run, snapshot,
+    JPEG_FIXTURES, assert_rankings, fixtures, format_label, png, put, run, snapshot,
 )
 
 
@@ -101,13 +101,14 @@ def assert_totals(page, report):
     assert ("Observed subset only" in hint) == (not report["complete"])
     # Independent aggregation over the actual CLI JSON with Python's
     # arbitrary-precision integers. PNG-only schema v1 omits format.
-    formats = ["png", "jpeg"] if report["schema_version"] == 3 else ["png"]
+    formats = (report["selected_formats"] if report["schema_version"] == 4
+               else ["png", "jpeg"] if report["schema_version"] == 3 else ["png"])
     records = report["assets"]
     cards = region.locator("dl.format-grid > div.format-card").all()
     assert len(cards) == len(formats)
     for card, kind in zip(cards, formats):
         subset = [a for a in records if a.get("format", "png") == kind]
-        assert card.locator("dt").text_content() == kind.upper()
+        assert card.locator("dt").text_content() == format_label(kind)
         assert card.locator("dd").all_text_contents() == [
             f"Metadata records: {len(subset)}",
             f"File bytes: {sum(a['bytes'] for a in subset)}",
@@ -126,8 +127,8 @@ def assert_totals(page, report):
     for card in cards:
         bounds = card.bounding_box()
         assert bounds and note_bounds["y"] >= bounds["y"] + bounds["height"]
-    if len(cards) == 2:
-        first, second = (c.bounding_box() for c in cards)
+    for left, right in zip(cards, cards[1:]):
+        first, second = left.bounding_box(), right.bounding_box()
         assert first and second
         if page.viewport_size["width"] == 320:
             assert second["y"] >= first["y"] + first["height"]

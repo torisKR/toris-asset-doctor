@@ -54,11 +54,7 @@ pub fn evaluate_total_file_bytes(report: &ScanReport, budgets: &Budgets) -> Opti
     if total <= u128::from(maximum) {
         return None;
     }
-    let scope = if report.include_jpeg {
-        "PNG/JPEG"
-    } else {
-        "PNG"
-    };
+    let scope = report.scope();
     Some(Issue::warning(
         "ASSET_TOTAL_FILE_BYTES_LARGE",
         "",
@@ -78,6 +74,7 @@ pub fn evaluate(assets: &[Asset], budgets: &Budgets) -> Vec<Issue> {
                 match asset.format {
                     ImageFormat::Png => "PNG_DIMENSION_LARGE",
                     ImageFormat::Jpeg => "JPEG_DIMENSION_LARGE",
+                    ImageFormat::Webp => "WEBP_DIMENSION_LARGE",
                 },
                 &asset.path,
                 format!(
@@ -97,6 +94,7 @@ pub fn evaluate(assets: &[Asset], budgets: &Budgets) -> Vec<Issue> {
                 match asset.format {
                     ImageFormat::Png => "PNG_FILE_LARGE",
                     ImageFormat::Jpeg => "JPEG_FILE_LARGE",
+                    ImageFormat::Webp => "WEBP_FILE_LARGE",
                 },
                 &asset.path,
                 format!(
@@ -114,6 +112,7 @@ pub fn evaluate(assets: &[Asset], budgets: &Budgets) -> Vec<Issue> {
                     match asset.format {
                         ImageFormat::Png => "PNG_PIXEL_COUNT_LARGE",
                         ImageFormat::Jpeg => "JPEG_PIXEL_COUNT_LARGE",
+                    ImageFormat::Webp => "WEBP_PIXEL_COUNT_LARGE",
                     },
                     &asset.path,
                     format!(
@@ -133,6 +132,7 @@ pub fn evaluate(assets: &[Asset], budgets: &Budgets) -> Vec<Issue> {
                     match asset.format {
                         ImageFormat::Png => "PNG_DIMENSION_MISALIGNED",
                         ImageFormat::Jpeg => "JPEG_DIMENSION_MISALIGNED",
+                    ImageFormat::Webp => "WEBP_DIMENSION_MISALIGNED",
                     },
                     &asset.path,
                     format!(
@@ -171,6 +171,7 @@ pub fn evaluate(assets: &[Asset], budgets: &Budgets) -> Vec<Issue> {
                     match format {
                         ImageFormat::Png => "PNG_PATH_CASE_COLLISION",
                         ImageFormat::Jpeg => "JPEG_PATH_CASE_COLLISION",
+                        ImageFormat::Webp => "WEBP_PATH_CASE_COLLISION",
                     },
                     path,
                     message,

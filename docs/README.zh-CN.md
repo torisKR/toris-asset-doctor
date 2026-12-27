@@ -37,6 +37,6 @@ toris-asset-doctor scan "My Game/Assets" --json
 
 默认及最大上限为 20,000 个目录项、深度 32。不会跟随静态符号链接或重解析点。不对完整像素进行解码或 CRC 验证，不判断重复图片，也不验证应用商店审核标准。请仅用于可信且扫描期间不会发生变化的目录。
 
-使用 `--jpeg` 可在 PNG 扫描中增加 JPEG 帧头及编码尺寸检查（不进行 EXIF 方向校正或完整解码）。默认 PNG 输出保持不变，此模式的 JSON 使用版本 3。WebP、SVG 等格式不在检查范围内。请参阅 [JPEG 检查指南（英文）](JPEG.md)。
+使用 `--jpeg` 可在 PNG 扫描中增加 JPEG 帧头及编码尺寸检查（不进行 EXIF 方向校正或完整解码）。默认 PNG 输出保持不变，此模式的 JSON 使用版本 3。请参阅 [JPEG 检查指南（英文）](JPEG.md)。另行指定 `--webp` 可检查静态 WebP 元数据，并使用 JSON 模式 4。动画 WebP、SVG 等格式不受支持。请参阅 [WebP 检查指南（英文）](WEBP.md)。
 
 更多选项和检查规则请参阅[英文指南](../README.md)。[贡献指南](../CONTRIBUTING.md) · [MIT 许可证](../LICENSE)

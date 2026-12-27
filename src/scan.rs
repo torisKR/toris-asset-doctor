@@ -4,7 +4,8 @@
 //! Only the first 33 bytes of each regular PNG are read (signature and IHDR
 //! including space for the CRC). No CRC, later-chunk or pixel validation.
 //! Opt-in JPEG inspection reads a bounded frame header without loading
-//! metadata payloads or decoding pixels.
+//! metadata payloads or decoding pixels. Opt-in static WebP inspection
+//! reads bounded RIFF envelopes and dimensions, not image pixels.
 use crate::model::{Asset, ImageFormat, Issue, Limits, ScanReport, MAX_DEPTH, MAX_ENTRIES};
 use std::{
     env,
@@ -141,12 +142,14 @@ fn windows_name_issue(name: &str, format: ImageFormat) -> Option<&'static str> {
         return Some(match format {
             ImageFormat::Png => "A relative PNG path component contains characters reserved by Windows. Rename the file or folder.",
             ImageFormat::Jpeg => "A relative JPEG path component contains characters reserved by Windows. Rename the file or folder.",
+            ImageFormat::Webp => "A relative WebP path component contains characters reserved by Windows. Rename the file or folder.",
         });
     }
     if name.starts_with(' ') || name.ends_with([' ', '.']) {
         return Some(match format {
             ImageFormat::Png => "A relative PNG path component starts or ends with an ASCII space or ends with a period. Ordinary Windows paths may normalize these names; rename the file or folder.",
             ImageFormat::Jpeg => "A relative JPEG path component starts or ends with an ASCII space or ends with a period. Ordinary Windows paths may normalize these names; rename the file or folder.",
+            ImageFormat::Webp => "A relative WebP path component starts or ends with an ASCII space or ends with a period. Ordinary Windows paths may normalize these names; rename the file or folder.",
         });
     }
     let stem = name
@@ -169,6 +172,7 @@ fn windows_name_issue(name: &str, format: ImageFormat) -> Option<&'static str> {
         return Some(match format {
             ImageFormat::Png => "A relative PNG path component is a reserved Windows device name, even with an extension. Rename the file or folder.",
             ImageFormat::Jpeg => "A relative JPEG path component is a reserved Windows device name, even with an extension. Rename the file or folder.",
+            ImageFormat::Webp => "A relative WebP path component is a reserved Windows device name, even with an extension. Rename the file or folder.",
         });
     }
     None
@@ -211,6 +215,19 @@ fn jpeg_name(name: &OsStr) -> bool {
         .is_some_and(|extension| {
             extension.eq_ignore_ascii_case("jpg") || extension.eq_ignore_ascii_case("jpeg")
         })
+}
+
+fn webp_name(name: &OsStr) -> bool {
+    Path::new(name)
+        .extension()
+        .and_then(OsStr::to_str)
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("webp"))
+}
+
+#[cfg(not(windows))]
+fn webp_like_after_windows_trim(name: &str) -> bool {
+    let trimmed = name.trim_end_matches([' ', '.']);
+    trimmed != name && webp_name(OsStr::new(trimmed))
 }
 
 #[cfg(not(windows))]
@@ -366,6 +383,44 @@ impl Scanner<'_> {
         }
     }
 
+    fn scan_webp(&mut self, path: &Path, rel: &str, md: Metadata) {
+        use crate::webp::{read_header, HeaderError};
+        let read = (|| {
+            let mut file = File::open(path).map_err(|_| HeaderError::Io)?;
+            let current = file.metadata().map_err(|_| HeaderError::Io)?;
+            if linked(&current) || !current.is_file() || current.len() != md.len() {
+                return Err(HeaderError::Io);
+            }
+            // Use the same already-open regular file. No metadata payload,
+            // compressed pixels or nested animation frames are inspected.
+            let header = read_header(&mut file, current.len());
+            let after = file.metadata().map_err(|_| HeaderError::Io)?;
+            if linked(&after) || !after.is_file() || after.len() != current.len() {
+                return Err(HeaderError::Io);
+            }
+            header.map(|header| (header.width, header.height, current.len()))
+        })();
+        match read {
+            Ok((width, height, bytes)) => self.report.assets.push(Asset {
+                format: ImageFormat::Webp,
+                path: rel.to_owned(),
+                width,
+                height,
+                bytes,
+            }),
+            Err(HeaderError::Invalid(message)) => self.warn("WEBP_HEADER_INVALID", rel, message),
+            Err(HeaderError::Unsupported(message)) => self.warn("WEBP_HEADER_UNSUPPORTED", rel, message),
+            Err(HeaderError::Limit) => self.incomplete(
+                "WEBP_HEADER_LIMIT", rel,
+                "WebP metadata inspection reached the limit of 128 top-level chunks. No dimensions reported.",
+            ),
+            Err(HeaderError::Io) => self.incomplete(
+                "IO_ERROR", rel,
+                "Could not read the WebP header or the file changed during scanning.",
+            ),
+        }
+    }
+
     fn visit_directory(&mut self, path: &Path, rel: &str, depth: usize) {
         let entries = match fs::read_dir(path) {
             Ok(entries) => entries,
@@ -459,6 +514,7 @@ impl Scanner<'_> {
             } else if md.is_file() {
                 let is_png = png_name(&name);
                 let is_jpeg = self.report.include_jpeg && jpeg_name(&name);
+                let is_webp = self.report.include_webp && webp_name(&name);
                 #[cfg(not(windows))]
                 if is_png {
                     // Keep the inventory and header findings for actually
@@ -491,11 +547,26 @@ impl Scanner<'_> {
                         &child_rel,
                         "Filename would end in .jpg or .jpeg after trimming trailing ASCII spaces or periods on Windows. Rename it; this is not a literal JPEG extension and its header was not inspected.",
                     );
+                } else if is_webp {
+                    if let Some(message) = child_rel
+                        .split('/')
+                        .find_map(|component| windows_name_issue(component, ImageFormat::Webp))
+                    {
+                        self.warn("WEBP_PATH_WINDOWS_INCOMPATIBLE", &child_rel, message);
+                    }
+                } else if self.report.include_webp && webp_like_after_windows_trim(name_text) {
+                    self.warn(
+                        "WEBP_PATH_WINDOWS_INCOMPATIBLE",
+                        &child_rel,
+                        "Filename would end in .webp after trimming trailing ASCII spaces or periods on Windows. Rename it; this is not a literal WebP extension and its header was not inspected.",
+                    );
                 }
                 if is_png {
                     self.scan_png(&child, &child_rel, md);
                 } else if is_jpeg {
                     self.scan_jpeg(&child, &child_rel, md);
+                } else if is_webp {
+                    self.scan_webp(&child, &child_rel, md);
                 }
             } else if png_name(&name) {
                 self.warn(
@@ -509,6 +580,12 @@ impl Scanner<'_> {
                     &child_rel,
                     "Skipped a non-regular JPEG entry without opening it.",
                 );
+            } else if self.report.include_webp && webp_name(&name) {
+                self.warn(
+                    "NON_REGULAR_SKIPPED",
+                    &child_rel,
+                    "Skipped a non-regular WebP entry without opening it.",
+                );
             }
         }
     }
@@ -520,14 +597,27 @@ impl Scanner<'_> {
 /// not treat a partial report as a clean scan. No symlink-target paths or
 /// file contents are included in errors or reports.
 pub fn scan(root: &Path, limits: &Limits) -> Result<ScanReport, String> {
-    analyze(root, limits, false)
+    analyze(root, limits, false, false)
 }
 
 pub(crate) fn scan_with_jpeg(root: &Path, limits: &Limits) -> Result<ScanReport, String> {
-    analyze(root, limits, true)
+    analyze(root, limits, true, false)
 }
 
-fn analyze(root: &Path, limits: &Limits, include_jpeg: bool) -> Result<ScanReport, String> {
+pub(crate) fn scan_with_webp(
+    root: &Path,
+    limits: &Limits,
+    include_jpeg: bool,
+) -> Result<ScanReport, String> {
+    analyze(root, limits, include_jpeg, true)
+}
+
+fn analyze(
+    root: &Path,
+    limits: &Limits,
+    include_jpeg: bool,
+    include_webp: bool,
+) -> Result<ScanReport, String> {
     if !(1..=MAX_ENTRIES).contains(&limits.max_entries) || limits.max_depth > MAX_DEPTH {
         return Err("Scan limits must use 1–20,000 entries and 0–32 directory levels.".into());
     }
@@ -535,6 +625,7 @@ fn analyze(root: &Path, limits: &Limits, include_jpeg: bool) -> Result<ScanRepor
     let mut scanner = Scanner {
         report: ScanReport {
             include_jpeg,
+            include_webp,
             ..ScanReport::default()
         },
         limits,

@@ -54,7 +54,7 @@ paper. Appearance does not change the scan result, findings or exit status.
 
 Under the summary links, **Observed metadata by format** shows the exact count
 and summed file metadata lengths (bytes) for PNG records and, only with
-`--jpeg`, JPEG records. Selected formats with no metadata records show zero
+`--jpeg`, JPEG records; with `--webp`, successfully read static WebP records. Selected formats with no metadata records show zero
 rather than disappearing. Only successfully read headers are included, even
 when there are budget or portability findings; malformed, skipped or unread
 headers are not counted. An incomplete scan totals the observed subset only.
@@ -71,7 +71,7 @@ When more than five metadata records were read, expand **Largest metadata
 records** in the inventory for two lists: the five largest files by metadata
 bytes and the five largest encoded pixel areas (width × height). Both lists
 rank descending by their exact numeric values, with relative path order
-breaking ties. PNG and opt-in JPEG records share the rankings; incomplete
+breaking ties. PNG, opt-in JPEG and opt-in static WebP records share the rankings; incomplete
 reports rank the observed subset only. Malformed headers without a metadata
 record do not appear in the lists. The original full inventory below stays
 ordered by relative path. These rankings are a triage aid, not additional
@@ -87,7 +87,7 @@ separate from the path text. Select only the path code to copy it; use the
 JSON report for exact machine-readable names (HTML still shows its existing
 escapes for control characters). Ordinary interior spaces and other Unicode
 spacing or shaping characters are not annotated.
-The same notes apply to [opt-in JPEG reports](JPEG.md).
+The same notes apply to [opt-in JPEG reports](JPEG.md) and [opt-in static WebP reports](WEBP.md).
 
 ## Scope and sharing
 

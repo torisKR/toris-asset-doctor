@@ -20,6 +20,7 @@ Examples:
   toris-asset-doctor scan ./assets --require-assets --json
   toris-asset-doctor scan ./assets --html > asset-report.html
   toris-asset-doctor scan ./assets --jpeg --json
+  toris-asset-doctor scan ./assets --webp --json
   toris-asset-doctor scan ./assets --max-edge-pixels 2048 --max-file-bytes 2097152
   toris-asset-doctor scan ./sprites --dimension-multiple 16x8
   toris-asset-doctor scan ./assets --jpeg --max-total-file-bytes 52428800
@@ -28,6 +29,7 @@ Options:
   --json             Print one versioned JSON report instead of text.
   --html             Print one offline HTML report instead of text (not with --json).
   --jpeg             Add .jpg/.jpeg encoded frame metadata (opt-in).
+  --webp             Add static .webp encoded metadata (opt-in).
   --require-assets   Warn when a completed scan has no image metadata records.
   --max-entries N    Stop after at most N directory entries (1..20000, default 20000).
   --max-depth N      Limit directory recursion (1..32, default 32).
@@ -55,6 +57,8 @@ or full image decoding. Use an image decoder to verify complete pixel data.
 With --jpeg, reports include JPEG frame metadata; JSON uses schema v3 with
 explicit formats. JPEG dimensions are encoded, not EXIF-oriented. See
 docs/JPEG.md for supported headers and limits.
+With --webp, JSON uses schema v4 instead (also with --jpeg); static WebP
+metadata only, not animation. See docs/WEBP.md for the supported subset.
 ";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,6 +71,7 @@ enum Format {
 #[derive(Clone, Copy, Debug, Default)]
 struct ScanFlags {
     jpeg: bool,
+    webp: bool,
     require_assets: bool,
 }
 
@@ -191,6 +196,10 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
                     flags.jpeg = true;
                     continue;
                 }
+                Some("--webp") if !flags.webp => {
+                    flags.webp = true;
+                    continue;
+                }
                 Some("--require-assets") if !flags.require_assets => {
                     flags.require_assets = true;
                     continue;
@@ -237,6 +246,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
                     "--json"
                     | "--html"
                     | "--jpeg"
+                    | "--webp"
                     | "--require-assets"
                     | "--max-entries"
                     | "--max-depth"
@@ -324,18 +334,35 @@ fn quoted(out: &mut impl Write, value: &str) -> io::Result<()> {
 fn write_json(out: &mut impl Write, report: &ScanReport) -> io::Result<()> {
     write!(
         out,
-        "{{\"schema_version\":{},\"complete\":{},\"entries_seen\":{},\"assets\":[",
-        if report.include_jpeg { 3 } else { 1 },
+        "{{\"schema_version\":{},\"complete\":{},\"entries_seen\":{}",
+        if report.include_webp {
+            4
+        } else if report.include_jpeg {
+            3
+        } else {
+            1
+        },
         report.complete,
         report.entries_seen
     )?;
+    if report.include_webp {
+        write!(out, ",\"selected_formats\":[")?;
+        for (index, format) in report.selected_formats().iter().enumerate() {
+            if index > 0 {
+                write!(out, ",")?;
+            }
+            write!(out, "\"{}\"", format.wire())?;
+        }
+        write!(out, "]")?;
+    }
+    write!(out, ",\"assets\":[")?;
     for (i, asset) in report.assets.iter().enumerate() {
         if i > 0 {
             write!(out, ",")?;
         }
         write!(out, "{{\"path\":")?;
         quoted(out, &asset.path)?;
-        if report.include_jpeg {
+        if report.explicit_formats() {
             write!(out, ",\"format\":\"{}\"", asset.format.wire())?;
         }
         write!(
@@ -371,11 +398,7 @@ fn write_human(out: &mut impl Write, report: &ScanReport) -> io::Result<()> {
         .filter(|i| i.severity == Severity::Warning)
         .count();
     let error_count = report.issues.len() - warning_count;
-    let scope = if report.include_jpeg {
-        "PNG/JPEG"
-    } else {
-        "PNG"
-    };
+    let scope = report.scope();
     writeln!(out, "Toris Asset Doctor | local {scope} preflight")?;
     writeln!(
         out,
@@ -410,7 +433,7 @@ fn write_human(out: &mut impl Write, report: &ScanReport) -> io::Result<()> {
         writeln!(out, "{error_count} error(s), {warning_count} warning(s). Review the files and run the check again.")?;
     }
     if !report.assets.is_empty() {
-        if report.include_jpeg {
+        if report.explicit_formats() {
             writeln!(
                 out,
                 "Use --json or --html for per-file formats, dimensions and byte sizes."
@@ -425,15 +448,19 @@ fn write_human(out: &mut impl Write, report: &ScanReport) -> io::Result<()> {
             "JPEG dimensions are encoded frame dimensions; EXIF orientation is not applied."
         )?;
     }
+    if report.include_webp {
+        writeln!(out, "WebP dimensions are encoded static dimensions; animation is not inventoried and EXIF orientation is not applied.")?;
+    }
     writeln!(
         out,
         "Read-only check; no files changed. This is not a full image decoder."
     )
 }
 
-fn failed_report(message: String, include_jpeg: bool) -> ScanReport {
+fn failed_report(message: String, flags: ScanFlags) -> ScanReport {
     ScanReport {
-        include_jpeg,
+        include_jpeg: flags.jpeg,
+        include_webp: flags.webp,
         assets: Vec::new(),
         issues: vec![Issue::error("SCAN_FAILED", "", message)],
         complete: false,
@@ -450,7 +477,9 @@ fn scan_and_report(
     out: &mut impl Write,
     err: &mut impl Write,
 ) -> io::Result<u8> {
-    let result = if flags.jpeg {
+    let result = if flags.webp {
+        crate::scan::scan_with_webp(root, limits, flags.jpeg)
+    } else if flags.jpeg {
         crate::scan::scan_with_jpeg(root, limits)
     } else {
         crate::scan::scan(root, limits)
@@ -461,7 +490,7 @@ fn scan_and_report(
             writeln!(err, "toris-asset-doctor: {}", terminal_text(&message))?;
             return Ok(2);
         }
-        Err(message) => failed_report(message, flags.jpeg),
+        Err(message) => failed_report(message, flags),
     };
     report
         .issues
@@ -473,11 +502,7 @@ fn scan_and_report(
     // empty. An incomplete scan already fails with exit 2 and must not imply
     // that no image metadata exists outside the observed subset.
     if flags.require_assets && report.complete && report.assets.is_empty() {
-        let scope = if report.include_jpeg {
-            "PNG/JPEG"
-        } else {
-            "PNG"
-        };
+        let scope = report.scope();
         report.issues.push(Issue::warning(
             "ASSET_INVENTORY_EMPTY",
             "",

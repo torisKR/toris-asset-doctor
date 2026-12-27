@@ -242,13 +242,18 @@ struct FormatTotal {
     bytes: u128,
 }
 
-fn format_totals(assets: &[Asset]) -> [FormatTotal; 2] {
-    let mut totals = [FormatTotal::default(); 2];
+fn format_index(format: ImageFormat) -> usize {
+    match format {
+        ImageFormat::Png => 0,
+        ImageFormat::Jpeg => 1,
+        ImageFormat::Webp => 2,
+    }
+}
+
+fn format_totals(assets: &[Asset]) -> [FormatTotal; 3] {
+    let mut totals = [FormatTotal::default(); 3];
     for asset in assets {
-        let index = match asset.format {
-            ImageFormat::Png => 0,
-            ImageFormat::Jpeg => 1,
-        };
+        let index = format_index(asset.format);
         totals[index].records += 1;
         // A sum of up to MAX_ENTRIES u64 file lengths can exceed u64.
         totals[index].bytes += u128::from(asset.bytes);
@@ -261,13 +266,9 @@ fn format_summary(out: &mut impl Write, report: &ScanReport) -> io::Result<()> {
         out,
         r#"<section class="format-summary" aria-labelledby="format-summary-title" aria-describedby="format-summary-hint"><h2 id="format-summary-title">Observed metadata by format</h2><dl class="format-grid">"#
     )?;
-    let formats = [ImageFormat::Png, ImageFormat::Jpeg];
-    let count = if report.include_jpeg { 2 } else { 1 };
-    for (format, total) in formats
-        .into_iter()
-        .zip(format_totals(&report.assets))
-        .take(count)
-    {
+    let totals = format_totals(&report.assets);
+    for &format in report.selected_formats() {
+        let total = totals[format_index(format)];
         writeln!(
             out,
             r#"<div class="format-card"><dt>{}</dt><dd>Metadata records: <span class="number format-count">{}</span></dd><dd>File bytes: <span class="number format-bytes">{}</span></dd></div>"#,
@@ -423,7 +424,7 @@ fn rankings(out: &mut impl Write, report: &ScanReport) -> io::Result<()> {
                 )?,
             }
             write!(out, "</p>")?;
-            if report.include_jpeg {
+            if report.explicit_formats() {
                 write!(
                     out,
                     r#"<span class="badge format">{}</span>"#,
@@ -445,12 +446,19 @@ pub(crate) fn write_html(out: &mut impl Write, report: &ScanReport) -> io::Resul
         .filter(|issue| issue.severity == Severity::Warning)
         .count();
     let errors = report.issues.len() - warnings;
-    let scope = if report.include_jpeg {
-        "PNG/JPEG"
-    } else {
-        "PNG"
-    };
-    let (status_class, status, explanation) = if !report.complete && report.include_jpeg {
+    let scope = report.scope();
+    let (status_class, status, explanation) = if !report.complete && report.include_webp {
+        let explanation = if report.include_jpeg {
+            "The entries, findings and PNG/JPEG/WebP metadata below describe only the observed subset. Resolve the incomplete checks before relying on this report."
+        } else {
+            "The entries, findings and PNG/WebP metadata below describe only the observed subset. Resolve the incomplete checks before relying on this report."
+        };
+        (
+            "error",
+            "INCOMPLETE · scan could not finish (exit 2)",
+            explanation,
+        )
+    } else if !report.complete && report.include_jpeg {
         ("error", "INCOMPLETE · scan could not finish (exit 2)",
          "The entries, findings and PNG/JPEG metadata below describe only the observed subset. Resolve the incomplete checks before relying on this report.")
     } else if !report.complete {
@@ -462,6 +470,14 @@ pub(crate) fn write_html(out: &mut impl Write, report: &ScanReport) -> io::Resul
             "FINDINGS · review required (exit 1)",
             "Review the findings against your project's needs and rerun the check.",
         )
+    } else if report.assets.is_empty() && report.include_webp {
+        if report.include_jpeg {
+            ("empty", "COMPLETE · no PNG/JPEG/WebP metadata records (exit 0)",
+             "No findings, but no PNG/JPEG/WebP metadata records were found. Choose your asset folder if you meant to check PNG, JPEG or static WebP files.")
+        } else {
+            ("empty", "COMPLETE · no PNG/WebP metadata records (exit 0)",
+             "No findings, but no PNG/WebP metadata records were found. Choose your asset folder if you meant to check PNG or static WebP files.")
+        }
     } else if report.assets.is_empty() && report.include_jpeg {
         ("empty", "COMPLETE · no PNG/JPEG metadata records (exit 0)",
          "No findings, but no PNG/JPEG metadata records were found. Choose your asset folder if you meant to check PNG or JPEG files.")
@@ -476,15 +492,24 @@ pub(crate) fn write_html(out: &mut impl Write, report: &ScanReport) -> io::Resul
         )
     };
     write!(out, "{HEADER}")?;
-    write!(
-        out,
-        "{}",
-        if report.include_jpeg {
-            HEADER_END_MIXED
-        } else {
-            HEADER_END
-        }
-    )?;
+    if report.include_webp {
+        writeln!(
+            out,
+            r#"<p class="eyebrow">TORIS / ASSET DOCTOR · LOCAL {scope} PREFLIGHT</p>
+<h1 id="report-title" tabindex="-1">Asset Doctor report</h1>
+<p class="lead">Review {scope} header metadata and portability or budget findings before your app or game ships.</p>"#
+        )?;
+    } else {
+        write!(
+            out,
+            "{}",
+            if report.include_jpeg {
+                HEADER_END_MIXED
+            } else {
+                HEADER_END
+            }
+        )?;
+    }
     writeln!(
         out,
         r#"<p class="status {status_class}" id="scan-status">{status}</p><p class="scope">{explanation}</p><dl class="metrics">"#
@@ -493,10 +518,11 @@ pub(crate) fn write_html(out: &mut impl Write, report: &ScanReport) -> io::Resul
     metric(
         out,
         "",
-        if report.include_jpeg {
-            "PNG/JPEG metadata records"
-        } else {
-            "PNG metadata records"
+        match (report.include_jpeg, report.include_webp) {
+            (false, false) => "PNG metadata records",
+            (true, false) => "PNG/JPEG metadata records",
+            (false, true) => "PNG/WebP metadata records",
+            (true, true) => "PNG/JPEG/WebP metadata records",
         },
         report.assets.len(),
     )?;
@@ -525,7 +551,17 @@ pub(crate) fn write_html(out: &mut impl Write, report: &ScanReport) -> io::Resul
     )?;
     group(out, report, Severity::Error, errors)?;
     group(out, report, Severity::Warning, warnings)?;
-    if report.include_jpeg {
+    if report.include_webp {
+        let formats = if report.include_jpeg {
+            "PNG, JPEG and static WebP"
+        } else {
+            "PNG and static WebP"
+        };
+        writeln!(
+            out,
+            r#"</section><section class="panel" id="inventory" aria-labelledby="inventory-title"><h2 id="inventory-title">{scope} metadata inventory</h2><p class="hint" id="inventory-hint">Only successfully read {formats} headers, ordered by relative path. Dimensions are encoded; EXIF orientation is not applied. Sizes are file metadata bytes, not decoded memory. Animated WebP is not inventoried."#
+        )?;
+    } else if report.include_jpeg {
         writeln!(
             out,
             r#"</section><section class="panel" id="inventory" aria-labelledby="inventory-title"><h2 id="inventory-title">PNG/JPEG metadata inventory</h2><p class="hint" id="inventory-hint">Only successfully read PNG and JPEG headers, ordered by relative path. Dimensions are encoded; EXIF orientation is not applied. Sizes are file metadata bytes, not decoded memory."#
@@ -547,7 +583,7 @@ pub(crate) fn write_html(out: &mut impl Write, report: &ScanReport) -> io::Resul
             r#"<p class="empty-note">No {scope} metadata records in this report.</p>"#
         )?;
     } else {
-        let (path_label, size_label) = if report.include_jpeg {
+        let (path_label, size_label) = if report.explicit_formats() {
             ("Format / relative path", "Encoded width × height / bytes")
         } else {
             ("Relative path", "Width × height / bytes")
@@ -559,7 +595,7 @@ pub(crate) fn write_html(out: &mut impl Write, report: &ScanReport) -> io::Resul
         )?;
         for asset in &report.assets {
             write!(out, "<tr><td>")?;
-            if report.include_jpeg {
+            if report.explicit_formats() {
                 write!(
                     out,
                     r#"<span class="badge format">{}</span>"#,
@@ -577,7 +613,13 @@ pub(crate) fn write_html(out: &mut impl Write, report: &ScanReport) -> io::Resul
         section_return(out, report.assets.len())?;
         writeln!(out, "</details>")?;
     }
-    let note = if report.include_jpeg {
+    let note = if report.include_webp {
+        if report.include_jpeg {
+            "PNG/JPEG/WebP header and metadata checks only; static WebP only, no animation validation, complete pixel decoding, EXIF orientation, CRC validation, GPU memory estimate or platform certification."
+        } else {
+            "PNG/WebP header and metadata checks only; static WebP only, no animation validation, complete pixel decoding, EXIF orientation, CRC validation, GPU memory estimate or platform certification."
+        }
+    } else if report.include_jpeg {
         "PNG/JPEG header and metadata checks only; no complete pixel decoding, EXIF orientation, CRC validation, GPU memory estimate or platform certification."
     } else {
         "PNG header and metadata checks only; no complete pixel decoding, GPU memory estimate or platform certification."
@@ -711,9 +753,10 @@ mod tests {
                 records: count,
                 bytes: even_sum - count as u128,
             },
+            FormatTotal::default(),
         ];
         assert_eq!(format_totals(&assets), expected);
-        assert_eq!(format_totals(&[]), [FormatTotal::default(); 2]);
+        assert_eq!(format_totals(&[]), [FormatTotal::default(); 3]);
         // Check the full decimal representation, not just the accumulator.
         let report = ScanReport {
             include_jpeg: true,
@@ -724,12 +767,53 @@ mod tests {
         let mut bytes = Vec::new();
         format_summary(&mut bytes, &report).unwrap();
         let html = String::from_utf8(bytes).unwrap();
-        for total in expected {
+        for total in &expected[..2] {
             assert!(html.contains(&format!(
                 r#"class="number format-bytes">{}</span>"#,
                 total.bytes
             )));
         }
+        assert!(html.contains("Observed subset only"));
+    }
+
+    #[test]
+    fn webp_only_opt_in_formats_have_no_phantom_jpeg_card() {
+        let assets = vec![
+            Asset {
+                format: ImageFormat::Webp,
+                path: "a.webp".into(),
+                width: 1,
+                height: 1,
+                bytes: u64::MAX,
+            },
+            Asset {
+                format: ImageFormat::Webp,
+                path: "b.webp".into(),
+                width: 1,
+                height: 1,
+                bytes: u64::MAX,
+            },
+        ];
+        let report = ScanReport {
+            include_webp: true,
+            assets,
+            complete: false,
+            ..ScanReport::default()
+        };
+        assert_eq!(
+            format_totals(&report.assets)[2],
+            FormatTotal {
+                records: 2,
+                bytes: 2 * u128::from(u64::MAX)
+            }
+        );
+        let mut out = Vec::new();
+        format_summary(&mut out, &report).unwrap();
+        let html = String::from_utf8(out).unwrap();
+        assert!(html.contains("<dt>PNG</dt>"));
+        assert!(html.contains("<dt>WebP</dt>"));
+        assert!(!html.contains("<dt>JPEG</dt>"));
+        assert!(html.contains(r#"class="number format-bytes">36893488147419103230</span>"#));
         assert!(html.contains("Observed subset only"));
     }
 
