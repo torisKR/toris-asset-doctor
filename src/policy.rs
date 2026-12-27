@@ -93,19 +93,24 @@ pub fn evaluate_total_file_bytes(report: &ScanReport, budgets: &Budgets) -> Opti
     ))
 }
 
-/// Accumulate encoded image areas only for a completed selected inventory,
-/// once per observed path. A product of two u32 dimensions fits in u64;
-/// up to MAX_ENTRIES such products fit comfortably in u128.
+/// Sum encoded image areas once per observed selected path. A product of
+/// two u32 dimensions fits in u64; up to MAX_ENTRIES such products fit
+/// comfortably in u128. For an incomplete inventory this is a subtotal.
+pub(crate) fn observed_total_image_pixels(assets: &[Asset]) -> u128 {
+    assets.iter().fold(0_u128, |sum, asset| {
+        let pixels = u128::from(asset.width) * u128::from(asset.height);
+        sum.checked_add(pixels)
+            .expect("bounded metadata inventory fits in u128")
+    })
+}
+
+/// The whole-inventory finding still requires a completed scan.
 pub fn evaluate_total_image_pixels(report: &ScanReport, budgets: &Budgets) -> Option<Issue> {
     let maximum = budgets.max_total_image_pixels?;
     if !report.complete {
         return None;
     }
-    let total = report.assets.iter().fold(0_u128, |sum, asset| {
-        let pixels = u128::from(asset.width) * u128::from(asset.height);
-        sum.checked_add(pixels)
-            .expect("bounded metadata inventory fits in u128")
-    });
+    let total = observed_total_image_pixels(&report.assets);
     if total <= u128::from(maximum) {
         return None;
     }
@@ -424,6 +429,10 @@ mod tests {
         assert!(evaluate_total_image_pixels(&report, &budgets).is_none());
         // This second product makes the sum exactly u64::MAX.
         report.assets.push(asset("b.png", u32::MAX, 2, 1));
+        assert_eq!(
+            observed_total_image_pixels(&report.assets),
+            u128::from(u64::MAX)
+        );
         assert!(evaluate_total_image_pixels(&report, &budgets).is_none());
         report.assets.push(asset("c.png", 1, 1, 1));
         let over = evaluate_total_image_pixels(&report, &budgets).unwrap();
@@ -433,10 +442,15 @@ mod tests {
         );
         assert!(over.message.contains("18446744073709551616 encoded pixels"));
         report.complete = false;
+        assert_eq!(
+            observed_total_image_pixels(&report.assets),
+            u128::from(u64::MAX) + 1
+        );
         assert!(evaluate_total_image_pixels(&report, &budgets).is_none());
         report.complete = true;
         assert!(evaluate_total_image_pixels(&report, &Budgets::default()).is_none());
         report.assets.clear();
+        assert_eq!(observed_total_image_pixels(&report.assets), 0);
         assert!(evaluate_total_image_pixels(&report, &budgets).is_none());
     }
 

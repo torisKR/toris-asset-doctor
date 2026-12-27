@@ -2,6 +2,7 @@
 
 Run after cargo build --release:
     python tests/html_total_image_pixels.py --chromium-executable PATH
+Optional --baseline compares the immediate pre-observed-summary CLI exactly.
 """
 import argparse
 import os
@@ -11,7 +12,7 @@ import tempfile
 from playwright.sync_api import expect, sync_playwright
 from html_appearance import assert_palette, assert_text_contrast, assert_focus, computed_style, keyboard_and_hover
 from html_finding_codes import assert_breakdown, assert_code_navigation, assert_detail_rows, assert_details_visible
-from html_format_summary import assert_totals
+from html_format_summary import assert_totals, text_result
 from html_policy_settings import DEFAULTS, ORDER, assert_settings
 from html_report import assert_rankings, jpeg_frame, png
 from webp_contract import fixtures, STATIC_BYTES, decode, call, snapshot, put
@@ -33,19 +34,66 @@ def effective(flags):
             values[name] = str(int(value)) if value.isascii() and value.isdigit() else value
     return [(name, values[name]) for name in ORDERED if name in values] if values != DEFAULTS else None
 
+def without_observed_summary(html, selected):
+    marker = b'<p class="hint" id="total-image-pixels-summary"'
+    assert html.count(marker) == int(selected)
+    if not selected:
+        return html
+    start = html.index(marker)
+    end = html.index(b"</p>", start) + len(b"</p>")
+    return html[:start] + html[end:]
+
+
+def assert_observed_summary(page, report, maximum):
+    summary = page.locator(".policy-settings #total-image-pixels-summary")
+    expected = int(maximum is not None)
+    expect(page.locator("#total-image-pixels-summary")).to_have_count(expected)
+    expect(summary).to_have_count(expected)
+    if maximum is None:
+        return
+    expect(summary).to_be_visible()
+    total = sum(a["width"] * a["height"] for a in report["assets"])
+    if not report["complete"]:
+        label = "subtotal"
+        status = "Observed subset only — scan incomplete; no final total-budget result."
+    elif total > maximum:
+        label = "total"
+        status = "Above the configured maximum for this rule."
+    elif total == maximum:
+        label = "total"
+        status = "At the configured maximum (equality allowed for this rule)."
+    else:
+        label = "total"
+        status = "Below the configured maximum for this rule."
+    assert summary.locator("strong").all_text_contents() == [
+        f"Observed encoded-pixel {label}:", "Configured maximum:"]
+    expect(summary.locator(".observed-total-image-pixels")).to_have_text(str(total))
+    expect(summary.locator(".configured-total-image-pixels")).to_have_text(str(maximum))
+    expect(summary).to_have_text(
+        f"Observed encoded-pixel {label}: {total}. Configured maximum: {maximum}. {status} "
+        "Sum of encoded width × height for each successfully inventoried selected path, "
+        "not decoded or GPU memory."
+    )
+    expect(summary.locator("a, button, input, summary, [tabindex]")).to_have_count(0)
+    assert summary.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+
 def main():
     root = Path(__file__).resolve().parents[1]
     target = Path(os.environ.get("CARGO_TARGET_DIR", root / "target"))
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", nargs="?", type=Path, default=target / "release" / ("toris-asset-doctor.exe" if os.name == "nt" else "toris-asset-doctor"))
     parser.add_argument("--chromium-executable", type=Path)
+    parser.add_argument("--baseline", type=Path)
     args = parser.parse_args()
     binary = args.binary.resolve()
+    baseline = args.baseline.resolve() if args.baseline else None
     options = {"executable_path": str(args.chromium_executable.resolve())} if args.chromium_executable else {}
     findings = "FINDINGS · review required (exit 1)"
     passed = "PASS · no findings (exit 0)"
     incomplete = "INCOMPLETE · scan could not finish (exit 2)"
-    views = settings_rows = total_rows = code_rows = jumps = 0
+    views = settings_rows = total_rows = code_rows = jumps = comparisons = observed_summaries = 0
     ratios = {"light": 100.0, "dark": 100.0}
     with tempfile.TemporaryDirectory(prefix="asset-total-image-pixels-html-") as temp, sync_playwright() as pw:
         base = Path(temp)
@@ -61,6 +109,7 @@ def main():
                   "--dimension-multiple", "16x8", "--aspect-ratio", "1:1", "--exact-dimensions", "64x32", FLAG, "1"]
         cases = [
             ("one", ["--webp"], 0, passed),
+            ("one", ["--webp", "--max-edge-pixels", "32"], 0, passed),
             ("one", ["--webp", FLAG, "000512"], 0, passed),
             ("one", ["--webp", FLAG, "511"], 1, findings),
             ("jpeg-only", ["--jpeg", FLAG, "960000"], 0, passed),
@@ -81,7 +130,8 @@ def main():
             tree = base / name
             before = snapshot(tree)
             command = ["scan", name, *flags]
-            report = decode(call(binary, base, command, exit_code))
+            raw = call(binary, base, command, exit_code)
+            report = decode(raw)
             expected_schema = 4 if "--webp" in flags else 3 if "--jpeg" in flags else 1
             assert report["schema_version"] == expected_schema
             chosen = FLAG in flags
@@ -106,6 +156,15 @@ def main():
             html = call(binary, base, command, exit_code, "--html")
             assert html == call(binary, base, command, exit_code, "--html")
             assert html.count(INCOMPLETE_HINT.encode()) == int(chosen and not report["complete"])
+            if baseline:
+                assert raw == call(baseline, base, command, exit_code)
+                assert text_result(binary, base, command, exit_code, not tree.exists()) == text_result(
+                    baseline, base, command, exit_code, not tree.exists())
+                previous_html = call(baseline, base, command, exit_code, "--html")
+                assert without_observed_summary(html, chosen) == previous_html
+                if not chosen:
+                    assert html == previous_html
+                comparisons += 3
             output = base / f"total-pixel-report-{index}.html"
             output.write_bytes(html)
             url = output.as_uri()
@@ -122,6 +181,8 @@ def main():
                     if ratio is not None:
                         ratios[appearance] = min(ratios[appearance], ratio)
                     settings_rows += count
+                    assert_observed_summary(page, report, limit)
+                    observed_summaries += int(chosen)
                     ratios[appearance] = min(ratios[appearance], assert_totals(page, report), assert_text_contrast(page))
                     assert_detail_rows(page, report)
                     code = page.locator("#warning-findings .entry").filter(has=page.get_by_text(TOTAL, exact=True))
@@ -144,9 +205,11 @@ def main():
                     assert_details_visible(page, report)
                     assert_breakdown(page, report)
                     assert_settings(page, expected, report)
+                    assert_observed_summary(page, report, limit)
                     page.emulate_media(media="print", color_scheme="dark")
                     assert_palette(page, "light")
                     assert_settings(page, expected, report)
+                    assert_observed_summary(page, report, limit)
                     assert_details_visible(page, report)
                     assert_breakdown(page, report)
                     for link in page.locator(".section-return a").all():
@@ -160,6 +223,7 @@ def main():
                         expect(page.locator(".finding-code-jump")).to_be_visible()
                         assert_focus(page.locator("#finding-code-title"), appearance)
                     assert_settings(page, expected, report)
+                    assert_observed_summary(page, report, limit)
                     assert_breakdown(page, report)
                     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
                     expect(page.locator("script, img, svg, iframe, object, embed, link, [onload], [onerror]")).to_have_count(0)
@@ -168,7 +232,7 @@ def main():
                     page.close()
                     views += 1
         browser.close()
-    print(f"PASS: {views} actual aggregate-pixel Chromium screens and light print states, {settings_rows} exact setting rows, {total_rows} exact root findings, {code_rows} code-count rows, {jumps} native code-summary jumps, text contrast light {ratios['light']:.2f}:1 dark {ratios['dark']:.2f}:1, no requests/writes")
+    print(f"PASS: {views} actual aggregate-pixel Chromium screens and light print states, {settings_rows} exact setting rows, {observed_summaries} exact observed/maximum pixel summaries, {total_rows} exact root findings, {code_rows} code-count rows, {jumps} native code-summary jumps, text contrast light {ratios['light']:.2f}:1 dark {ratios['dark']:.2f}:1, no requests/writes; {comparisons} exact baseline comparisons")
 
 if __name__ == "__main__":
     main()

@@ -2,7 +2,7 @@
 //! Dynamic content is text only; no asset bytes, scripts, external resources,
 //! generated links to files, absolute root, timestamps or filesystem writes.
 use crate::model::{Asset, ImageFormat, Issue, Limits, ScanReport, Severity};
-use crate::policy::Budgets;
+use crate::policy::{observed_total_image_pixels, Budgets};
 use std::collections::BTreeMap;
 use std::io::{self, Write};
 
@@ -310,6 +310,34 @@ fn setting(out: &mut impl Write, option: &str, value: impl std::fmt::Display) ->
     writeln!(out, "</code></td></tr>")
 }
 
+// Presentation of the same exact typed sum used for the complete rule.
+fn total_image_pixels_summary(
+    out: &mut impl Write,
+    report: &ScanReport,
+    maximum: u64,
+) -> io::Result<()> {
+    let total = observed_total_image_pixels(&report.assets);
+    let (label, result) = if !report.complete {
+        (
+            "subtotal",
+            "Observed subset only — scan incomplete; no final total-budget result.",
+        )
+    } else if total > u128::from(maximum) {
+        ("total", "Above the configured maximum for this rule.")
+    } else if total == u128::from(maximum) {
+        (
+            "total",
+            "At the configured maximum (equality allowed for this rule).",
+        )
+    } else {
+        ("total", "Below the configured maximum for this rule.")
+    };
+    write!(
+        out,
+        r#"<p class="hint" id="total-image-pixels-summary"><strong>Observed encoded-pixel {label}:</strong> <code class="number observed-total-image-pixels">{total}</code>. <strong>Configured maximum:</strong> <code class="number configured-total-image-pixels">{maximum}</code>. {result} Sum of encoded width × height for each successfully inventoried selected path, not decoded or GPU memory.</p>"#
+    )
+}
+
 // Keep default (including explicitly equivalent) report bytes unchanged.
 // The configured values are supplied from the already parsed CLI, not
 // inferred from findings, filenames or the presence of metadata records.
@@ -383,7 +411,11 @@ fn configured_settings(
     if require_assets {
         setting(out, "--require-assets", "Enabled")?;
     }
-    writeln!(out, "</tbody></table></section>")
+    write!(out, "</tbody></table>")?;
+    if let Some(maximum) = budgets.max_total_image_pixels {
+        total_image_pixels_summary(out, report, maximum)?;
+    }
+    writeln!(out, "</section>")
 }
 
 // Keep short sections compact, while providing an in-flow return action at
