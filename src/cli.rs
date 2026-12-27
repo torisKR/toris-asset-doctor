@@ -574,7 +574,9 @@ fn scan_and_report(
     match format {
         Format::Text => write_human(out, &report)?,
         Format::Json => write_json(out, &report)?,
-        Format::Html => crate::report_html::write_html(out, &report)?,
+        Format::Html => {
+            crate::report_html::write_html(out, &report, limits, budgets, flags.require_assets)?
+        }
     }
     out.flush()?;
     Ok(code)

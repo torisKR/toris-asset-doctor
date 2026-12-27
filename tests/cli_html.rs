@@ -299,6 +299,88 @@ fn opted_in_jpeg_paths_use_the_same_literal_path_note() {
 }
 
 #[test]
+fn configured_settings_are_conditional_and_use_typed_effective_values() {
+    let f = Fixture::new();
+    let root = f.0.join("assets");
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("tile.png"), header(32, 16)).unwrap();
+    let default = f.html(&["scan", "assets", "--html"], 0);
+    assert!(!default.contains("Configured scan settings"));
+    assert_eq!(
+        default,
+        f.html(
+            &[
+                "scan",
+                "assets",
+                "--html",
+                "--max-entries",
+                "020000",
+                "--max-depth",
+                "032",
+                "--max-edge-pixels",
+                "04096",
+                "--max-file-bytes",
+                "08388608"
+            ],
+            0
+        )
+    );
+    let flags = [
+        "scan",
+        "assets",
+        "--min-edge-pixels",
+        "016",
+        "--max-file-bytes",
+        "033",
+        "--max-total-file-bytes",
+        "0033",
+        "--aspect-ratio",
+        "04:02",
+        "--exact-dimensions",
+        "032x016",
+        "--require-assets",
+    ];
+    let html_args: Vec<_> = flags.into_iter().chain(["--html"]).collect();
+    let html = f.html(&html_args, 0);
+    let settings = html
+        .split_once(r#"<section class="panel policy-settings""#)
+        .unwrap()
+        .1
+        .split_once("</section>")
+        .unwrap()
+        .0;
+    assert!(settings.contains("Configured scan settings"));
+    for (name, value) in [
+        ("--max-entries", "20000"),
+        ("--max-depth", "32"),
+        ("--max-edge-pixels", "4096"),
+        ("--max-file-bytes", "33"),
+        ("--min-edge-pixels", "16"),
+        ("--max-total-file-bytes", "33"),
+        ("--aspect-ratio", "4:2"),
+        ("--exact-dimensions", "32x16"),
+        ("--require-assets", "Enabled"),
+    ] {
+        assert!(
+            settings.contains(&format!(
+                r#"<th scope="row"><code>{name}</code></th><td class="metadata-value"><code>{value}</code></td>"#
+            )),
+            "{name}={value}: {settings}"
+        );
+    }
+    assert!(!settings.contains("--max-image-pixels"));
+    assert!(!settings.contains("--dimension-multiple"));
+    assert!(!settings.contains("tile.png"));
+    assert!(!settings.contains("assets/"));
+    for extra in [&[][..], &["--json"][..]] {
+        let args: Vec<_> = flags.into_iter().chain(extra.iter().copied()).collect();
+        let result = String::from_utf8(f.run(&args, 0).stdout).unwrap();
+        assert!(!result.contains("Configured scan settings"));
+        assert!(!result.contains("policy-settings"));
+    }
+}
+
+#[test]
 fn finding_code_shortcut_is_html_only_and_exists_only_with_findings() {
     let f = Fixture::new();
     let root = f.0.join("assets");

@@ -33,9 +33,12 @@ The existing PNG/JPEG `*_DIMENSION_LARGE` and `*_FILE_LARGE` warning
 codes are reused with the selected threshold in the message.
 `--max-image-pixels` adds `PNG_PIXEL_COUNT_LARGE` or
 `JPEG_PIXEL_COUNT_LARGE` or `WEBP_PIXEL_COUNT_LARGE` only when selected and exceeded. WebP also uses corresponding dimension and file-size codes. JSON keeps the selected structure (schema 1 for PNG only, schema 3 with JPEG only opt-in, schema 4 when WebP is selected);
-text and offline HTML include the same findings. Keep the command's
-chosen flags with exported reports if you need to reproduce or audit a
-scan: the report does not contain a separate budget configuration field.
+text and offline HTML include the same findings. Text and JSON reports
+do not contain a separate budget configuration field: keep the chosen
+command flags when you need to reproduce or audit a scan. HTML reports
+with non-default effective settings (including traversal limits or
+`--require-assets`) also list their configured option values. Default
+or explicitly equivalent settings leave the HTML report unchanged.
 
 ## Optional minimum encoded side
 

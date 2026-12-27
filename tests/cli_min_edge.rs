@@ -1,4 +1,7 @@
 //! Actual CLI tests for optional minimum encoded image side budgets.
+#[path = "support/policy_settings.rs"]
+mod policy_settings;
+
 use std::{
     fs,
     path::PathBuf,
@@ -105,7 +108,12 @@ fn minimum_applies_once_per_selected_image_and_equality_passes() {
                 .copied()
                 .chain(["--min-edge-pixels", "1"])
                 .collect();
-            assert_eq!(prior, f.report(&one, 0));
+            let one = f.report(&one, 0);
+            if fmt == ["--html"] {
+                policy_settings::assert_only_setting_added(&prior, &one, "--min-edge-pixels", "1");
+            } else {
+                assert_eq!(prior, one);
+            }
         }
         let args: Vec<_> = ["sizes", "--json", "--min-edge-pixels", "16"]
             .into_iter()
