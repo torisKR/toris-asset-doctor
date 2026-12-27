@@ -68,7 +68,9 @@ limits. Selected optional rules appear with their canonical CLI values;
 unlisted optional rules are off. Formats remain in the report summary.
 The panel does not include the root or raw command line, and an incomplete
 scan shows these as settings, not proof that each check ran. Whole-inventory
-byte and required-asset findings still require completion. Default settings,
+byte, encoded-pixel and required-asset findings still require completion.
+When the total-pixel rule is enabled, incomplete reports explicitly note
+that its finding requires a completed scan. Default settings,
 explicitly equivalent defaults and format-only selection keep the original
 HTML layout and bytes. Text and JSON output do not change.
 

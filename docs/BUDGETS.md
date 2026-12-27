@@ -96,6 +96,38 @@ does not receive an aggregate finding, even if its observed subset
 already exceeds the budget. Use `--require-assets` separately if a
 completed empty inventory should also be a finding.
 
+## Optional complete-inventory encoded pixel budget
+
+Individually acceptable images can collectively exceed a project's
+chosen image-area budget. For example, 100 images of 1024 × 1024 pixels
+have a combined encoded area of 104857600 pixels, independent of their
+file lengths. Check a selected texture folder with:
+
+```sh
+toris-asset-doctor scan "My Game/Textures" --webp --jpeg --max-total-image-pixels 104857600 --require-assets --json
+```
+
+`--max-total-image-pixels N` accepts a positive decimal integer from
+1 through 18446744073709551615. Equality passes. A completed scan
+whose sum of inventoried width × height exceeds N adds one
+`ASSET_TOTAL_IMAGE_PIXELS_LARGE` warning at the scan root (empty JSON
+path). The total is calculated exactly, even above the largest accepted
+threshold. This rule is independent of per-image pixel counts and total
+file bytes, and off by default.
+
+The sum counts each successfully inventoried selected metadata path,
+including copies or separate hard-link paths if inventoried. Excluded
+formats, pruned directories, invalid or unsupported headers and all
+other files are not counted. It is not a measure of unique images,
+decoded pixels, EXIF-oriented display, texture format, mipmaps,
+GPU memory or actual runtime/importer limits.
+
+An incomplete scan remains exit 2 and does not get a total-pixel finding,
+even when the observed subset already exceeds N. Empty completed
+inventories total zero; use `--require-assets` separately if needed.
+JSON schema is unchanged. The normalized configured value also appears
+in opt-in HTML settings, with an incomplete-scan qualification when needed.
+
 ## Optional dimension alignment
 
 For a folder of regular-grid sprite sheets, or artwork that follows a

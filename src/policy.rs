@@ -47,6 +47,7 @@ pub struct Budgets {
     pub max_file_bytes: u64,
     pub max_image_pixels: Option<u64>,
     pub max_total_file_bytes: Option<u64>,
+    pub max_total_image_pixels: Option<u64>,
     pub dimension_multiple: Option<DimensionMultiple>,
     pub aspect_ratio: Option<AspectRatio>,
     pub exact_dimensions: Option<ExactDimensions>,
@@ -60,6 +61,7 @@ impl Default for Budgets {
             max_file_bytes: FILE_BUDGET_BYTES,
             max_image_pixels: None,
             max_total_file_bytes: None,
+            max_total_image_pixels: None,
             dimension_multiple: None,
             aspect_ratio: None,
             exact_dimensions: None,
@@ -88,6 +90,30 @@ pub fn evaluate_total_file_bytes(report: &ScanReport, budgets: &Budgets) -> Opti
         "ASSET_TOTAL_FILE_BYTES_LARGE",
         "",
         format!("Inventoried {scope} file sizes total {total} bytes on disk, above the project budget of {maximum} bytes. Review the selected assets; this is not installed size."),
+    ))
+}
+
+/// Accumulate encoded image areas only for a completed selected inventory,
+/// once per observed path. A product of two u32 dimensions fits in u64;
+/// up to MAX_ENTRIES such products fit comfortably in u128.
+pub fn evaluate_total_image_pixels(report: &ScanReport, budgets: &Budgets) -> Option<Issue> {
+    let maximum = budgets.max_total_image_pixels?;
+    if !report.complete {
+        return None;
+    }
+    let total = report.assets.iter().fold(0_u128, |sum, asset| {
+        let pixels = u128::from(asset.width) * u128::from(asset.height);
+        sum.checked_add(pixels)
+            .expect("bounded metadata inventory fits in u128")
+    });
+    if total <= u128::from(maximum) {
+        return None;
+    }
+    let scope = report.scope();
+    Some(Issue::warning(
+        "ASSET_TOTAL_IMAGE_PIXELS_LARGE",
+        "",
+        format!("Inventoried {scope} dimensions total {total} encoded pixels, above the project budget of {maximum} encoded pixels. Review the selected assets; this is not decoded or GPU memory."),
     ))
 }
 
@@ -383,6 +409,35 @@ mod tests {
         assert!(evaluate_total_file_bytes(&report, &budgets).is_none());
         report.complete = true;
         assert!(evaluate_total_file_bytes(&report, &Budgets::default()).is_none());
+    }
+
+    #[test]
+    fn total_encoded_pixels_use_widened_products_and_sum_only_when_complete() {
+        let budgets = Budgets {
+            max_total_image_pixels: Some(u64::MAX),
+            ..Budgets::default()
+        };
+        let mut report = ScanReport {
+            assets: vec![asset("a.png", u32::MAX, u32::MAX, 1)],
+            ..ScanReport::default()
+        };
+        assert!(evaluate_total_image_pixels(&report, &budgets).is_none());
+        // This second product makes the sum exactly u64::MAX.
+        report.assets.push(asset("b.png", u32::MAX, 2, 1));
+        assert!(evaluate_total_image_pixels(&report, &budgets).is_none());
+        report.assets.push(asset("c.png", 1, 1, 1));
+        let over = evaluate_total_image_pixels(&report, &budgets).unwrap();
+        assert_eq!(
+            (over.severity, over.code, over.path.as_str()),
+            (Severity::Warning, "ASSET_TOTAL_IMAGE_PIXELS_LARGE", "")
+        );
+        assert!(over.message.contains("18446744073709551616 encoded pixels"));
+        report.complete = false;
+        assert!(evaluate_total_image_pixels(&report, &budgets).is_none());
+        report.complete = true;
+        assert!(evaluate_total_image_pixels(&report, &Budgets::default()).is_none());
+        report.assets.clear();
+        assert!(evaluate_total_image_pixels(&report, &budgets).is_none());
     }
 
     #[test]

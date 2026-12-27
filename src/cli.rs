@@ -27,6 +27,7 @@ Examples:
   toris-asset-doctor scan ./backgrounds --aspect-ratio 16:9
   toris-asset-doctor scan ./tiles --exact-dimensions 64x32
   toris-asset-doctor scan ./assets --jpeg --max-total-file-bytes 52428800
+  toris-asset-doctor scan ./textures --webp --max-total-image-pixels 104857600
 
 Options:
   --json             Print one versioned JSON report instead of text.
@@ -41,6 +42,7 @@ Options:
   --max-file-bytes N   Review files over N bytes (default 8388608).
   --max-image-pixels N Review images over N encoded pixels (off by default).
   --max-total-file-bytes N Review completed inventory totals over N on-disk bytes (opt-in).
+  --max-total-image-pixels N Review completed inventory totals over N encoded pixels (opt-in).
   --dimension-multiple WxH Review encoded dimensions not divisible by W and H (opt-in).
   --aspect-ratio W:H Review encoded width:height ratios different from W:H (opt-in).
   --exact-dimensions WxH Review encoded sizes different from W by H (opt-in).
@@ -186,6 +188,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
     let mut file_budget = None;
     let mut pixel_budget = None;
     let mut total_file_budget = None;
+    let mut total_pixel_budget = None;
     let mut dimension_multiple = None;
     let mut aspect_ratio = None;
     let mut exact_dimensions = None;
@@ -270,6 +273,14 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
                     )?);
                     continue;
                 }
+                Some("--max-total-image-pixels") if total_pixel_budget.is_none() => {
+                    total_pixel_budget = Some(budget_value(
+                        args.next(),
+                        "--max-total-image-pixels",
+                        u64::MAX,
+                    )?);
+                    continue;
+                }
                 Some("--dimension-multiple") if dimension_multiple.is_none() => {
                     dimension_multiple = Some(dimension_multiple_value(args.next())?);
                     continue;
@@ -295,6 +306,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
                     | "--max-file-bytes"
                     | "--max-image-pixels"
                     | "--max-total-file-bytes"
+                    | "--max-total-image-pixels"
                     | "--dimension-multiple"
                     | "--aspect-ratio"
                     | "--exact-dimensions",
@@ -339,6 +351,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
             max_file_bytes: file_budget.unwrap_or(defaults.max_file_bytes),
             max_image_pixels: pixel_budget,
             max_total_file_bytes: total_file_budget,
+            max_total_image_pixels: total_pixel_budget,
             dimension_multiple,
             aspect_ratio,
             exact_dimensions,
@@ -550,6 +563,9 @@ fn scan_and_report(
         .issues
         .extend(crate::policy::evaluate(&report.assets, budgets));
     if let Some(issue) = crate::policy::evaluate_total_file_bytes(&report, budgets) {
+        report.issues.push(issue);
+    }
+    if let Some(issue) = crate::policy::evaluate_total_image_pixels(&report, budgets) {
         report.issues.push(issue);
     }
     // Only a completed scan can establish that its selected inventory is
