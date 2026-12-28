@@ -356,6 +356,102 @@ budget options, actual packaged resources, file content integrity or full
 image validity; use trusted report provenance and keep scanner, engine and
 build validation as separate gates.
 
+## Gate named requirements across a complete multi-root preflight
+
+A game or app may scan platform-specific icons, shared sprite sheets and
+backgrounds as different roots, even when their relative filenames overlap.
+Instead of scripting a separate named check and aggregating its result for
+each report, use the optional
+[multi-root named verifier](../examples/ci/verify_preflight.py).
+Keep it next to `compare_inventory.py`, `compare_preflight.py` and
+`verify_inventory.py`. Like the individual named verifier, it requires only
+Python 3's standard library and reads existing reports, not artwork.
+
+Try the included [all-JSON demo](../examples/ci/preflight-named-demo.json)
+and [named requirement manifest](../examples/ci/required-project-demo.json)
+from this source checkout, with a fresh report directory:
+
+```sh
+cargo build --release --locked --offline
+python3 examples/ci/preflight_inputs.py --manifest examples/ci/preflight-named-demo.json --doctor target/release/toris-asset-doctor --reports-dir ../asset-named-demo-reports
+python3 examples/ci/verify_preflight.py ../asset-named-demo-reports examples/ci/required-project-demo.json
+```
+
+On Windows use `python` and `target/release/toris-asset-doctor.exe`. Run the
+commands separately: the preflight intentionally exits **1** on the oversized
+background image; all three named requirements still match (verifier exit
+**0**). The output preserves `preflight_exit_code: 1`; the scanner's finding
+has not disappeared.
+
+Use the [multi-root preflight runner](#run-a-multi-root-gate-from-one-project-manifest)
+with JSON reports for **all** roots, then create a separate trusted named
+requirements manifest, for example:
+
+```json
+{
+  "schema_version": 1,
+  "roots": [
+    {
+      "id": "app-assets",
+      "selected_formats": ["png", "jpeg", "webp"],
+      "required_assets": [
+        {"path": "ui/icon.png", "format": "png", "width": 192, "height": 192}
+      ]
+    },
+    {
+      "id": "shared-art",
+      "selected_formats": ["png"],
+      "required_assets": [
+        {"path": "atlas.png", "format": "png", "width": 1024, "height": 1024}
+      ]
+    }
+  ]
+}
+```
+
+```sh
+python3 examples/ci/verify_preflight.py ../asset-project-reports ../required-project-assets.json
+```
+
+Use the actual reports' root IDs, selected formats and required asset labels;
+the example manifest does not describe the included demo's files. The
+verifier accepts 1–64 requirement roots and at most 20,000 named requirements
+in total from a regular UTF-8 JSON manifest of at most 8 MiB. It accepts at
+most 64 indexed roots. IDs use the preflight runner's exact ASCII spelling
+(case-folded duplicates are refused). Each listed root has the same nonempty
+requirement list and scope rules as the individual named verifier above.
+You can omit roots that intentionally have no named requirements, but every
+indexed root must still be a valid, complete JSON report.
+
+The verifier reads the fixed `results.json` plus each canonical
+`root-<id>.json` file, using the same reviewed index and inventory validators
+as the multi-root comparison. It verifies indexed sizes, actual report
+findings and selected scopes for all listed requirements. It never follows
+the index's original root path labels or opens any artwork. Unlisted files
+are ignored; linked report leaves are refused. Use trusted, quiescent local
+report data, not directories undergoing concurrent changes.
+
+The deterministic stdout JSON has `preflight_verification_schema_version: 1`,
+the preserved `preflight_exit_code`, root/checked-root counts, sorted
+`unchecked_root_ids`, combined required/matched/missing/mismatch counts and
+a root-ID-sorted array. Each root contains its scanner exit code and either
+the original single-root verification object or explicit `null` for an
+unchecked root. The same exact asset path in two logical roots counts twice;
+these are named metadata expectations, not unique packaged files.
+
+- Exit **0**: all explicitly supplied requirements matched.
+- Exit **1**: one or more of those names or metadata expectations did not match.
+- Exit **2**: invalid index, requirement or report, wrong root/scope,
+  incomplete or non-JSON preflight, or an output failure. No verification
+  JSON is emitted for input refusals.
+
+A successful named check does not clear a scanner's findings: a complete
+preflight exit 1 may produce a valid named result with exit 0. Keep the
+preflight and named-verification gates as separate CI outcomes. Unchecked
+roots were validated as reports but had no named requirement proof. Keep
+the original data provenance, engine imports and actual builds as separate
+checks; the verifier does not certify package contents or image integrity.
+
 ## Reproduce a public two-root smoke test
 
 The [Toris Sprite Studio checkout](https://github.com/torisKR/toris-sprite-studio/tree/8c5b3d92f07f1329d7ca3a41794dee44cee644d4)

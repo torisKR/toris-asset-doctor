@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "roots": [
+    {
+      "id": "tiles",
+      "selected_formats": ["png"],
+      "required_assets": [
+        {"path": "gem.png", "format": "png", "width": 16, "height": 16},
+        {"path": "tile.png", "format": "png", "width": 32, "height": 32}
+      ]
+    },
+    {
+      "id": "backgrounds",
+      "selected_formats": ["png"],
+      "required_assets": [
+        {"path": "banner.png", "format": "png", "width": 4097, "height": 8}
+      ]
+    }
+  ]
+}
