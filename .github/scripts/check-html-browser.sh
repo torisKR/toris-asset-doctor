@@ -66,3 +66,5 @@ fi
 "$python" -B tests/html_lowercase_paths.py --chromium-executable "$browser"
 
 "$python" -B tests/html_require_format.py --chromium-executable "$browser"
+
+"$python" -B tests/html_folder_summary.py --chromium-executable "$browser"

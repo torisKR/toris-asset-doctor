@@ -745,3 +745,256 @@ fn observed_format_pixels_are_exact_beyond_u64_and_respect_scope_and_incompleten
         assert!(!output.contains("Encoded pixels:"));
     }
 }
+
+#[test]
+fn folder_overview_threshold_scope_remainder_and_incomplete_subset_are_html_only() {
+    let f = Fixture::new();
+    let root = f.0.join("assets");
+    fs::create_dir_all(root.join("folder/sub")).unwrap();
+    for i in 0..19 {
+        fs::write(root.join(format!("a-{i:02}.png")), header(1, 1)).unwrap();
+    }
+    let marker = r#"<section class="folder-summary""#;
+    let style = ".folder-summary{";
+    let small = f.html(&["scan", "assets", "--html"], 0);
+    assert!(!small.contains(marker) && !small.contains(style));
+    fs::write(root.join("a-19.png"), header(1, 1)).unwrap();
+    let single = f.html(&["scan", "assets", "--html"], 0);
+    assert!(!single.contains(marker) && !single.contains(style));
+    // Exactly 20 records in two distinct groups, despite another selected
+    // malformed record and an unselected original JPEG in the same scan.
+    fs::rename(root.join("a-19.png"), root.join("folder/sub/sprite.png")).unwrap();
+    fs::write(root.join("invalid.png"), b"bad").unwrap();
+    fs::write(
+        root.join("folder/photo.jpg"),
+        include_bytes!("fixtures/jpeg/orientation-6.jpg"),
+    )
+    .unwrap();
+    let html = f.html(&["scan", "assets", "--html"], 1);
+    let region = |html: &str| -> String {
+        html.split_once(marker)
+            .unwrap()
+            .1
+            .split_once("</section>")
+            .unwrap()
+            .0
+            .to_owned()
+    };
+    assert_eq!(html.matches(marker).count(), 1);
+    assert_eq!(html.matches(style).count(), 1);
+    let complete = region(&html);
+    assert!(complete.contains(r#"class="folder-root">Files at scan root</span>"#));
+    assert!(complete.contains(r#"class="number folder-count">19</span>"#));
+    assert!(complete.contains(r#"class="number folder-bytes">627</span>"#));
+    assert!(complete.contains(r#"Folder: <code class="path" dir="ltr">folder</code>"#));
+    assert!(complete.contains(r#"class="number folder-count">1</span>"#));
+    assert!(!complete.contains("folder/sub"));
+    assert!(!complete.contains("invalid.png") && !complete.contains("photo.jpg"));
+    assert!(!complete.contains("Observed subset only"));
+    assert!(!complete.contains("folder-other"));
+    let mixed = f.html(&["scan", "assets", "--jpeg", "--html"], 1);
+    let mixed_region = region(&mixed);
+    assert!(mixed_region.contains(r#"class="number folder-bytes">16540</span>"#));
+    assert!(
+        mixed_region.find("Folder:").unwrap()
+            < mixed_region.find("Files at scan root</span>").unwrap()
+    );
+    // At least 20 observed records remain: root files + folder/photo.jpg.
+    // The skipped grandchild is not counted and incompleteness is explicit.
+    let partial = f.html(
+        &["scan", "assets", "--jpeg", "--max-depth", "1", "--html"],
+        2,
+    );
+    let partial_region = region(&partial);
+    assert!(partial_region.contains("Observed subset only"));
+    assert!(partial_region.contains(r#"class="number folder-bytes">16507</span>"#));
+    // A WebP-only group remains absent when WebP is not selected; when
+    // selected it contributes to the same literal top-level grouping.
+    fs::create_dir(root.join("webp")).unwrap();
+    fs::write(
+        root.join("webp/ui.webp"),
+        include_bytes!("fixtures/webp/aligned.webp"),
+    )
+    .unwrap();
+    let no_webp = f.html(&["scan", "assets", "--jpeg", "--html"], 1);
+    assert!(!region(&no_webp).contains(">webp</code>"));
+    let all = f.html(&["scan", "assets", "--jpeg", "--webp", "--html"], 1);
+    assert!(region(&all).contains(">webp</code>"));
+    for args in [
+        &["scan", "assets", "--jpeg", "--webp"][..],
+        &["scan", "assets", "--jpeg", "--webp", "--json"][..],
+        &["scan", "assets", "--jpeg", "--webp", "--summary"][..],
+    ] {
+        let result = String::from_utf8(f.run(args, 1).stdout).unwrap();
+        assert!(!result.contains("folder-summary"));
+        assert!(!result.contains("Observed metadata by top-level folder"));
+    }
+}
+
+#[test]
+fn folder_overview_and_format_totals_are_independent_of_naming_findings() {
+    let f = Fixture::new();
+    let root = f.0.join("UPPER ROOT");
+    fs::create_dir_all(root.join("UI")).unwrap();
+    fs::create_dir_all(root.join("ui")).unwrap();
+    // Distinct leaf names also work when both spellings refer to the same
+    // actual directory on a case-insensitive filesystem.
+    for i in 0..12 {
+        fs::write(root.join(format!("UI/upper-{i:02}.png")), header(2, 3)).unwrap();
+        fs::write(root.join(format!("ui/lower-{i:02}.png")), header(2, 3)).unwrap();
+    }
+    fs::write(root.join("root.png"), header(2, 3)).unwrap();
+    fs::write(root.join("Hero.PNG"), header(2, 3)).unwrap();
+    let mut uppercase = 0;
+    for entry in fs::read_dir(&root).unwrap() {
+        let entry = entry.unwrap();
+        let name = entry.file_name().into_string().unwrap();
+        if entry.file_type().unwrap().is_dir() {
+            for child in fs::read_dir(entry.path()).unwrap() {
+                let child = child.unwrap().file_name().into_string().unwrap();
+                uppercase += usize::from(
+                    name.bytes()
+                        .chain(child.bytes())
+                        .any(|b| b.is_ascii_uppercase()),
+                );
+            }
+        } else {
+            uppercase += usize::from(name.bytes().any(|b| b.is_ascii_uppercase()));
+        }
+    }
+    assert!(uppercase > 0);
+    let old = f.html(&["scan", "UPPER ROOT", "--html"], 0);
+    let chosen = f.html(&["scan", "UPPER ROOT", "--html", "--lowercase-paths"], 1);
+    let region = |html: &str, marker: &str| {
+        html.split_once(marker)
+            .unwrap()
+            .1
+            .split_once("</section>")
+            .unwrap()
+            .0
+            .to_owned()
+    };
+    for marker in [
+        r#"<section class="folder-summary""#,
+        r#"<section class="format-summary""#,
+    ] {
+        assert_eq!(region(&old, marker), region(&chosen, marker));
+    }
+    assert_eq!(
+        chosen
+            .matches(r#"<code class="issue-code">PNG_PATH_ASCII_UPPERCASE</code>"#)
+            .count(),
+        uppercase
+    );
+    let folder = region(&chosen, r#"<section class="folder-summary""#);
+    assert!(folder.contains("Files at scan root"));
+    assert!(!folder.contains("UPPER ROOT"));
+    let old_dims = f.run(&["scan", "UPPER ROOT", "--dimensions"], 0);
+    let new_dims = f.run(
+        &["scan", "UPPER ROOT", "--dimensions", "--lowercase-paths"],
+        1,
+    );
+    assert!(old_dims.stderr.is_empty() && new_dims.stderr.is_empty());
+    let expected = String::from_utf8(old_dims.stdout).unwrap().replace(
+        "0 error(s), 0 warning(s)",
+        &format!("0 error(s), {uppercase} warning(s)"),
+    );
+    assert_eq!(String::from_utf8(new_dims.stdout).unwrap(), expected);
+}
+
+#[test]
+fn folder_overview_is_unchanged_by_required_format_finding_or_incomplete_suppression() {
+    let f = Fixture::new();
+    let root = f.0.join("assets");
+    fs::create_dir_all(root.join("tiles/sub")).unwrap();
+    for i in 0..12 {
+        fs::write(root.join(format!("root-{i:02}.png")), header(2, 3)).unwrap();
+    }
+    for i in 0..8 {
+        fs::write(root.join(format!("tiles/tile-{i:02}.png")), header(2, 3)).unwrap();
+    }
+    // Twenty observed records at depth 1, with one additional deeper file.
+    fs::write(root.join("tiles/sub/deeper.png"), header(2, 3)).unwrap();
+    let old = f.html(&["scan", "assets", "--jpeg", "--html"], 0);
+    let chosen = f.html(
+        &[
+            "scan",
+            "assets",
+            "--jpeg",
+            "--require-format",
+            "jpeg",
+            "--html",
+        ],
+        1,
+    );
+    let region = |html: &str, marker: &str| {
+        html.split_once(marker)
+            .unwrap()
+            .1
+            .split_once("</section>")
+            .unwrap()
+            .0
+            .to_owned()
+    };
+    for marker in [
+        r#"<section class="folder-summary""#,
+        r#"<section class="format-summary""#,
+    ] {
+        assert_eq!(region(&old, marker), region(&chosen, marker));
+    }
+    assert_eq!(
+        chosen
+            .matches(r#"<code class="issue-code">ASSET_REQUIRED_FORMAT_MISSING</code>"#)
+            .count(),
+        1
+    );
+    let before = f.run(&["scan", "assets", "--jpeg", "--dimensions"], 0);
+    let after = f.run(
+        &[
+            "scan",
+            "assets",
+            "--jpeg",
+            "--require-format",
+            "jpeg",
+            "--dimensions",
+        ],
+        1,
+    );
+    assert!(before.stderr.is_empty() && after.stderr.is_empty());
+    assert_eq!(
+        String::from_utf8(after.stdout).unwrap(),
+        String::from_utf8(before.stdout)
+            .unwrap()
+            .replace("0 error(s), 0 warning(s)", "0 error(s), 1 warning(s)")
+    );
+    let partial = f.html(
+        &["scan", "assets", "--jpeg", "--max-depth", "1", "--html"],
+        2,
+    );
+    let partial_required = f.html(
+        &[
+            "scan",
+            "assets",
+            "--jpeg",
+            "--max-depth",
+            "1",
+            "--require-format",
+            "jpeg",
+            "--html",
+        ],
+        2,
+    );
+    assert!(!partial_required.contains("ASSET_REQUIRED_FORMAT_MISSING"));
+    assert!(partial_required
+        .contains("The selected-format requirement also requires a completed scan."));
+    assert!(
+        region(&partial_required, r#"<section class="folder-summary""#)
+            .contains("Observed subset only")
+    );
+    for marker in [
+        r#"<section class="folder-summary""#,
+        r#"<section class="format-summary""#,
+    ] {
+        assert_eq!(region(&partial, marker), region(&partial_required, marker));
+    }
+}

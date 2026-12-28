@@ -101,7 +101,23 @@ th{color:var(--muted);font-size:.84rem}.metadata-value,th:last-child{text-align:
 .jump a:hover,.section-return a:hover,summary:hover{background:#203b40}
 a:focus-visible,summary:focus-visible,#report-title:focus,#finding-code-title:focus{outline-color:#8fbeff}
 }
-</style></head><body><main>
+"#;
+
+// This style is only emitted when the folder summary is present; small
+// reports or scans with just one group retain their existing HTML bytes.
+const FOLDER_STYLE: &str = r#".folder-summary{margin-top:12px;padding:12px;border:1px solid var(--line);border-radius:8px;min-width:0}
+.folder-summary h3{margin:0;font-size:1.05rem;line-height:1.4}
+.folder-summary .hint{margin-top:5px}
+.folder-list{margin-top:8px}
+.folder-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px;align-items:start;padding:8px 0;border-bottom:1px solid var(--line)}
+.folder-row:last-child{border-bottom:0;padding-bottom:0}
+.folder-row dt,.folder-row dd{min-width:0;overflow-wrap:anywhere}
+.folder-row dt{font-weight:700}.folder-row dd{color:var(--muted);font-size:.87rem;text-align:right}
+.folder-row dd>span{display:block}.folder-count,.folder-bytes{color:var(--ink);font-weight:700}
+@media(max-width:470px){.folder-row{grid-template-columns:minmax(0,1fr);gap:2px}.folder-row dd{text-align:left}}
+"#;
+
+const HEADER_BODY: &str = r#"</style></head><body><main>
 <header class="hero" aria-labelledby="report-title">
 "#;
 
@@ -278,6 +294,124 @@ fn format_totals(assets: &[Asset]) -> [FormatTotal; 3] {
         totals[index].pixels += u128::from(asset.width) * u128::from(asset.height);
     }
     totals
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+struct MetadataTotal {
+    records: usize,
+    bytes: u128,
+}
+
+const FOLDER_SUMMARY_MIN_RECORDS: usize = 20;
+const FOLDER_SUMMARY_MAX_GROUPS: usize = 5;
+
+#[derive(Debug, Eq, PartialEq)]
+struct FolderSummary<'a> {
+    // None denotes records directly in the scan root. It cannot alias a
+    // literal folder, even one named like the root or remainder label.
+    ranked: Vec<(Option<&'a str>, MetadataTotal)>,
+    remaining_groups: usize,
+    remaining: MetadataTotal,
+}
+
+fn folder_totals(assets: &[Asset]) -> Option<FolderSummary<'_>> {
+    if assets.len() < FOLDER_SUMMARY_MIN_RECORDS {
+        return None;
+    }
+    let mut totals = BTreeMap::<Option<&str>, MetadataTotal>::new();
+    let mut all = MetadataTotal::default();
+    for asset in assets {
+        // Paths already use scan-relative '/'-separated components. Group
+        // by the literal first directory only, without opening any paths.
+        let folder = asset.path.split_once('/').map(|(first, _)| first);
+        let total = totals.entry(folder).or_default();
+        total.records += 1;
+        total.bytes += u128::from(asset.bytes);
+        all.records += 1;
+        all.bytes += u128::from(asset.bytes);
+    }
+    if totals.len() < 2 {
+        return None;
+    }
+    let group_count = totals.len();
+    // Keep only the top five group totals; the map holds one entry per
+    // exact observed group, not per record or descendant.
+    let mut ranked = Vec::<(Option<&str>, MetadataTotal)>::with_capacity(FOLDER_SUMMARY_MAX_GROUPS);
+    for (folder, total) in totals {
+        let position = ranked
+            .iter()
+            .position(|(leader, value)| {
+                total.bytes > value.bytes || (total.bytes == value.bytes && folder < *leader)
+            })
+            .unwrap_or(ranked.len());
+        if position < FOLDER_SUMMARY_MAX_GROUPS {
+            if ranked.len() == FOLDER_SUMMARY_MAX_GROUPS {
+                ranked.pop();
+            }
+            ranked.insert(position, (folder, total));
+        }
+    }
+    // The remainder includes every other group (including root when it is
+    // not ranked), with exact count and bytes and no duplicate records.
+    for (_, total) in &ranked {
+        all.records -= total.records;
+        all.bytes -= total.bytes;
+    }
+    Some(FolderSummary {
+        remaining_groups: group_count - ranked.len(),
+        ranked,
+        remaining: all,
+    })
+}
+
+fn folder_row_values(out: &mut impl Write, total: MetadataTotal) -> io::Result<()> {
+    writeln!(
+        out,
+        r#"</dt><dd><span>Metadata records: <span class="number folder-count">{}</span></span><span>File bytes: <span class="number folder-bytes">{}</span></span></dd></div>"#,
+        total.records, total.bytes
+    )
+}
+
+fn folder_summary(
+    out: &mut impl Write,
+    summary: &FolderSummary<'_>,
+    complete: bool,
+) -> io::Result<()> {
+    write!(
+        out,
+        r#"<section class="folder-summary" aria-labelledby="folder-summary-title" aria-describedby="folder-summary-hint"><h3 id="folder-summary-title">Observed metadata by top-level folder</h3><p class="hint" id="folder-summary-hint">Each successfully inventoried record belongs to its first relative folder, or to files directly at the scan root. Up to five groups ranked by summed file bytes; ties use root first, then literal folder name order. Remaining groups are combined, including root if it falls outside the top five. File bytes sum reported file lengths, not physical disk use, installed size or decoded memory."#
+    )?;
+    if !complete {
+        write!(out, " Observed subset only — the scan was incomplete.")?;
+    }
+    writeln!(out, r#"</p><dl class="folder-list">"#)?;
+    for (folder, total) in &summary.ranked {
+        write!(out, r#"<div class="folder-row"><dt>"#)?;
+        if let Some(name) = folder {
+            write!(out, "Folder: ")?;
+            path(out, name)?;
+        } else {
+            write!(
+                out,
+                r#"<span class="folder-root">Files at scan root</span>"#
+            )?;
+        }
+        folder_row_values(out, *total)?;
+    }
+    if summary.remaining_groups != 0 {
+        write!(
+            out,
+            r#"<div class="folder-row"><dt><span class="folder-other">Other {} {}</span>"#,
+            summary.remaining_groups,
+            if summary.remaining_groups == 1 {
+                "group"
+            } else {
+                "groups"
+            }
+        )?;
+        folder_row_values(out, summary.remaining)?;
+    }
+    writeln!(out, "</dl></section>")
 }
 
 fn format_summary(out: &mut impl Write, report: &ScanReport) -> io::Result<()> {
@@ -770,7 +904,12 @@ pub(crate) fn write_html(
             "No findings in the metadata and policy checks performed.",
         )
     };
+    let folders = folder_totals(&report.assets);
     write!(out, "{HEADER}")?;
+    if folders.is_some() {
+        write!(out, "{FOLDER_STYLE}")?;
+    }
+    write!(out, "{HEADER_BODY}")?;
     if report.include_webp {
         writeln!(
             out,
@@ -864,6 +1003,9 @@ pub(crate) fn write_html(
         write!(out, " Observed subset only — the scan was incomplete.")?;
     }
     writeln!(out, "</p>")?;
+    if let Some(summary) = &folders {
+        folder_summary(out, summary, report.complete)?;
+    }
     rankings(out, report)?;
     if report.assets.is_empty() {
         writeln!(
@@ -1012,6 +1154,128 @@ mod tests {
             assert_eq!(largest_assets(&assets, metric), expected[..LARGEST_COUNT]);
         }
         assert_eq!(assets, original);
+    }
+
+    #[test]
+    fn folder_summary_threshold_literal_grouping_and_ranked_remainder_are_exact() {
+        let make = |path: String| Asset {
+            format: ImageFormat::Png,
+            path,
+            width: 1,
+            height: 1,
+            bytes: u64::MAX,
+        };
+        // No section for 19 records, even with more than one group, or
+        // 20 records all at the same level/group.
+        let mut records: Vec<_> = (0..19).map(|i| make(format!("root-{i}.png"))).collect();
+        records[0].path = "a/child/one.png".into();
+        assert!(folder_totals(&records).is_none());
+        records.push(make("root-19.png".into()));
+        let summary = folder_totals(&records).unwrap();
+        assert_eq!(summary.ranked[0].0, None);
+        assert_eq!(summary.ranked[0].1.records, 19);
+        assert_eq!(summary.ranked[1].0, Some("a"));
+        assert_eq!(summary.ranked[1].1.records, 1);
+        assert_eq!(summary.remaining_groups, 0);
+        for folder in [None, Some("a")] {
+            let records: Vec<_> =
+                (0..20)
+                    .map(|i| {
+                        make(folder.map_or_else(
+                            || format!("a-{i}.png"),
+                            |a| format!("{a}/child/a-{i}.png"),
+                        ))
+                    })
+                    .collect();
+            assert!(folder_totals(&records).is_none());
+        }
+
+        // Literal folder names and root never alias. Byte ties use root
+        // first, then literal folder order, independently of input order.
+        let mut records = Vec::new();
+        for (folder, count) in [
+            (None, 4),
+            (Some("Files at scan root"), 4),
+            (Some("z"), 3),
+            (Some("A"), 3),
+            (Some("b"), 2),
+            (Some("c"), 2),
+            (Some("é"), 2),
+        ] {
+            for i in 0..count {
+                let path = folder.map_or_else(
+                    || format!("asset-{i}.png"),
+                    |f| format!("{f}/sub/asset-{i}.png"),
+                );
+                records.push(make(path));
+            }
+        }
+        let total = |records| MetadataTotal {
+            records,
+            bytes: records as u128 * u128::from(u64::MAX),
+        };
+        let expected = FolderSummary {
+            ranked: vec![
+                (None, total(4)),
+                (Some("Files at scan root"), total(4)),
+                (Some("A"), total(3)),
+                (Some("z"), total(3)),
+                (Some("b"), total(2)),
+            ],
+            remaining_groups: 2,
+            remaining: total(4),
+        };
+        assert_eq!(folder_totals(&records), Some(expected));
+        records.reverse();
+        let summary = folder_totals(&records).unwrap();
+        assert_eq!(summary.ranked[0], (None, total(4)));
+        assert_eq!(summary.ranked[1], (Some("Files at scan root"), total(4)));
+        assert_eq!(summary.remaining, total(4));
+        let mut html = Vec::new();
+        folder_summary(&mut html, &summary, false).unwrap();
+        let html = String::from_utf8(html).unwrap();
+        assert!(html.contains(r#"class="folder-root">Files at scan root</span>"#));
+        assert!(html.contains(r#"Folder: <code class="path" dir="ltr">Files at scan root</code>"#));
+        assert!(html.contains(r#"class="folder-other">Other 2 groups</span>"#));
+        assert!(html.contains("73786976294838206460"));
+        assert!(html.contains("Observed subset only"));
+    }
+
+    #[test]
+    fn folder_summary_stays_bounded_for_many_distinct_groups() {
+        use crate::model::MAX_ENTRIES;
+        let records: Vec<_> = (0..MAX_ENTRIES)
+            .rev()
+            .map(|i| Asset {
+                format: ImageFormat::Png,
+                path: format!("folder-{i:05}/asset.png"),
+                width: 1,
+                height: 1,
+                bytes: u64::MAX,
+            })
+            .collect();
+        let summary = folder_totals(&records).unwrap();
+        assert_eq!(summary.ranked.len(), FOLDER_SUMMARY_MAX_GROUPS);
+        let actual: Vec<_> = summary.ranked.iter().map(|(name, _)| *name).collect();
+        assert_eq!(
+            actual,
+            [
+                Some("folder-00000"),
+                Some("folder-00001"),
+                Some("folder-00002"),
+                Some("folder-00003"),
+                Some("folder-00004")
+            ]
+        );
+        assert_eq!(
+            summary.remaining_groups,
+            MAX_ENTRIES - FOLDER_SUMMARY_MAX_GROUPS
+        );
+        assert_eq!(summary.remaining.records, summary.remaining_groups);
+        assert_eq!(
+            summary.remaining.bytes,
+            summary.remaining.records as u128 * u128::from(u64::MAX)
+        );
     }
 
     #[test]
