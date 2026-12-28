@@ -280,6 +280,82 @@ This comparison is report-only; continue to use your individual preflight
 runs for policy gates and choose your own thresholds for changes. Redirect
 the JSON yourself if desired, outside the scanned trees.
 
+## Gate exact required asset paths and metadata
+
+An unchanged inventory count does not guarantee that your required app icon,
+splash screen or game atlas is still present. The optional
+[inventory requirement verifier](../examples/ci/verify_inventory.py) checks
+explicit named assets in one trusted, complete JSON report from the same
+logical build input root. It uses Python 3's standard library and the adjacent
+[report validator](../examples/ci/compare_inventory.py). Keep both scripts
+together if copying the example into your project.
+
+Save a trusted requirement manifest as `../required-assets.json`, outside the
+scan tree. For example, an app/game input that selects all three formats might
+require these paths:
+
+```json
+{
+  "schema_version": 1,
+  "selected_formats": ["png", "jpeg", "webp"],
+  "required_assets": [
+    {"path": "ui/icon.png", "format": "png", "width": 192, "height": 192},
+    {"path": "ui/splash.jpg", "format": "jpeg"},
+    {"path": "textures/atlas.webp", "width": 1024, "height": 1024}
+  ]
+}
+```
+
+Capture a report from that same root with the manifest's selected formats:
+
+```sh
+toris-asset-doctor scan "My Game/Assets" --jpeg --webp --json > ../art-inventory.json
+python3 examples/ci/verify_inventory.py ../art-inventory.json ../required-assets.json
+```
+
+A complete scanner exit 1 may produce a usable inventory with findings, but
+keep the scanner's exit status as a separate gate; a successful named-asset
+check does not clear earlier findings. Stop on scanner exit 2. In CI, preserve
+both gates' outcomes if you intentionally continue examining a report with
+findings. Keep the report and manifest outside the scan tree.
+
+The manifest must specify `schema_version: 1` and `selected_formats` in the
+same canonical order as the actual report: `["png"]`, `["png", "jpeg"]`,
+`["png", "webp"]` or `["png", "jpeg", "webp"]`. No format is inferred or
+enabled by the manifest. It must contain 1–20,000 unique `required_assets`
+entries. Every entry requires a nonempty, slash-separated relative `path`,
+with exactly the same case and Unicode spelling as the report's inventory
+key. Optional `format` must be a selected format (`png`, `jpeg` or `webp`);
+optional `width` and `height` must be specified together as positive JSON
+integers within the relevant native metadata bounds. They match exact encoded
+dimensions, not a resized or orientation-adjusted display size. An entry with
+only a path requires any successfully inventoried record at that exact path,
+within the explicitly selected scope. Other inventory records remain allowed;
+this is not an exhaustive allowlist.
+
+Exit **0** means all requirements matched; exit **1** means a valid complete
+inventory is missing a required record or has different required metadata.
+Either valid case emits deterministic JSON on stdout with
+`verification_schema_version: 1`, the source schema and selected formats,
+`required_asset_count`, `matched_count`, and path-sorted `missing` and
+`metadata_mismatches` lists. Missing rows retain the supplied expectations.
+Mismatch rows identify the path, the requested metadata in `expected`, and
+the observed format and encoded dimensions in `observed`.
+Exit **2** means invalid input (including duplicate keys or paths, unknown
+manifest fields, invalid metadata, a wrong scope or an incomplete report) or
+an output error. Input validation failures produce a diagnostic on stderr
+without a verification result.
+
+A file with a matching name but unsuccessful metadata inspection is
+**missing from the inventory**, even if it exists physically. Exact path
+labels are not normalized, case-folded or opened as file paths. The example
+only reads the two explicitly supplied data files and its adjacent Python
+source, emits output to stdout and never reads asset files or modifies the
+inputs. Like the comparison example, it cannot establish the original root,
+budget options, actual packaged resources, file content integrity or full
+image validity; use trusted report provenance and keep scanner, engine and
+build validation as separate gates.
+
 ## Reproduce a public two-root smoke test
 
 The [Toris Sprite Studio checkout](https://github.com/torisKR/toris-sprite-studio/tree/8c5b3d92f07f1329d7ca3a41794dee44cee644d4)

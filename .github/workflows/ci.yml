@@ -45,6 +45,8 @@ jobs:
         run: python tests/inventory_compare.py
       - name: Compare two actual complete multi-root preflight runs
         run: python tests/preflight_compare.py
+      - name: Verify required named assets in actual complete JSON inventories
+        run: python tests/inventory_verify.py
       - name: Exercise source-action wrapper and literal inputs
         if: runner.os == 'Linux'
         env:
