@@ -235,6 +235,51 @@ yourself if you want to keep it. Reports do not
 prove which root or budget arguments were originally used, so verify those
 inputs separately.
 
+## Compare two multi-root preflight runs
+
+When a project uses a manifest with several input roots, capture the earlier
+and later preflight runs into separate fresh report directories. Set
+`report_format` to `json` for **every** root in both manifests, retaining the
+same root IDs and selected image formats for each logical input. A root can
+be intentionally empty in either run; use its explicit `require_assets`
+policy as appropriate. Complete reports with findings (preflight exit 1) are
+usable, but an incomplete or failed preflight (exit 2) is not.
+
+Keep the optional [multi-root comparison script](../examples/ci/compare_preflight.py)
+next to [the single-report comparator](../examples/ci/compare_inventory.py).
+After both preflight runs finish, compare the two existing output directories:
+
+```sh
+python3 examples/ci/compare_preflight.py ../asset-reports-before ../asset-reports-after
+```
+
+The script reads each directory's fixed `results.json` index and only the
+canonical `root-<id>.json` reports it names. It requires identical, unique
+root IDs (manifest order can differ), complete JSON reports with matching
+schema and selected formats per ID, and indexed byte lengths and exit codes
+consistent with the actual reports. Missing, partial, non-JSON or mismatched
+inputs fail as a whole before any comparison is emitted. Use trusted,
+quiescent, real local output directories; linked or non-regular report leaves
+are not accepted. Unlisted files and the index's original root path labels are
+not followed. The script does not create files or modify the inputs.
+
+The output is deterministic JSON with `preflight_comparison_schema_version: 1`,
+`root_count`, and combined `before`, `after`, and signed `delta` totals for
+`asset_count`, `file_bytes`, and `encoded_pixels`. The `roots` array is sorted
+by exact ID; each item contains an `id` and the same full `comparison` object
+as the single-report tool (added, removed, and metadata-changed relative paths
+and per-root totals). Totals are exact Python integers; use an integer-preserving
+JSON reader for very large values. Combined numbers sum the **per-root observed paths**:
+an asset included by two input roots counts twice. They are not unique file
+content, physical storage, package contents, or decoded/GPU memory estimates.
+There is no rename, content or cross-root deduplication inference.
+
+Exit **0** means the full comparison succeeded, even if inventories or
+metadata changed. Exit **2** means the comparison could not be completed.
+This comparison is report-only; continue to use your individual preflight
+runs for policy gates and choose your own thresholds for changes. Redirect
+the JSON yourself if desired, outside the scanned trees.
+
 ## Gate exact required asset paths and metadata
 
 An unchanged inventory count does not guarantee that your required app icon,
