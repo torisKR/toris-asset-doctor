@@ -1,5 +1,7 @@
 """Exercise the read-only inventory comparison example against actual release reports."""
+import argparse
 import copy
+from html.parser import HTMLParser
 import hashlib
 import json
 import os
@@ -16,6 +18,7 @@ COMPARATOR = SOURCE / "examples/ci/compare_inventory.py"
 TARGET = Path(os.environ.get("CARGO_TARGET_DIR", SOURCE / "target"))
 DOCTOR = (TARGET / "release" / ("toris-asset-doctor.exe" if os.name == "nt" else "toris-asset-doctor")).resolve()
 U64_MAX = (1 << 64) - 1
+BASELINE = None
 SCOPES = [([], 1, ["png"]), (["--jpeg"], 3, ["png", "jpeg"]),
           (["--webp"], 4, ["png", "webp"]),
           (["--jpeg", "--webp"], 4, ["png", "jpeg", "webp"])]
@@ -88,15 +91,128 @@ def write_report(path, data):
     path.write_text(json.dumps(data, ensure_ascii=True), encoding="utf-8")
 
 
+def file_state(path):
+    if not path.is_file():
+        return None
+    stat = path.stat()
+    return stat.st_mtime_ns, stat.st_mode, stat.st_size, hashlib.sha256(path.read_bytes()).hexdigest()
+
+
 def invoke(cwd, before, after, expected=0):
+    inputs = [file_state(p) for p in (before, after)]
+    caller = snapshot(cwd)
     proc = subprocess.run([sys.executable, str(COMPARATOR), str(before), str(after)],
                           cwd=cwd, capture_output=True, check=False, timeout=30)
     assert proc.returncode == expected, (proc.returncode, proc.stdout, proc.stderr)
+    if BASELINE:
+        prior = subprocess.run([sys.executable, str(BASELINE), str(before), str(after)],
+                               cwd=cwd, capture_output=True, check=False, timeout=30)
+        assert (proc.returncode, proc.stdout, proc.stderr) == (prior.returncode, prior.stdout, prior.stderr)
     if expected == 2:
         assert not proc.stdout and proc.stderr.startswith(b"Cannot compare inventories:"), proc
+        html = subprocess.run([sys.executable, str(COMPARATOR), "--html", str(before), str(after)],
+                              cwd=cwd, capture_output=True, check=False, timeout=30)
+        assert (html.returncode, html.stdout, html.stderr) == (proc.returncode, proc.stdout, proc.stderr)
+    assert inputs == [file_state(p) for p in (before, after)] and snapshot(cwd) == caller
+    if expected == 2:
         return None, b""
     assert not proc.stderr, proc.stderr
     return json.loads(proc.stdout), proc.stdout
+
+
+class HTMLAudit(HTMLParser):
+    """Independent stdlib check of text cells, static links and generated IDs."""
+    fields = {"path", "path-note", "metric-before", "metric-after", "metric-delta",
+              "record-format", "record-dimensions", "record-bytes", "change-fields"}
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.values = {}
+        self.links = []
+        self.ids = []
+        self.capture = None
+
+    def handle_starttag(self, tag, attrs):
+        assert tag not in ("script", "img", "svg", "iframe", "object", "embed", "link", "form"), tag
+        attrs = dict(attrs)
+        assert not any(k.startswith("on") for k in attrs)
+        if "id" in attrs:
+            self.ids.append(attrs["id"])
+        if "href" in attrs:
+            assert tag == "a"
+            self.links.append(attrs["href"])
+        classes = attrs.get("class", "").split()
+        key = next((k for k in classes if k in self.fields), None)
+        if tag == "dd" and classes == ["number"]:
+            key = "count"
+        if attrs.get("id") in ("selected-formats", "source-schema", "added-title", "removed-title", "metadata-changed-title"):
+            key = attrs["id"]
+        if key is not None:
+            assert self.capture is None
+            self.capture = (tag, key, [])
+
+    def handle_data(self, text):
+        if self.capture:
+            self.capture[2].append(text)
+
+    def handle_endtag(self, tag):
+        if self.capture and tag == self.capture[0]:
+            _, key, chunks = self.capture
+            self.values.setdefault(key, []).append("".join(chunks))
+            self.capture = None
+
+
+def assert_html_model(wire, comparison):
+    assert wire.startswith(b"<!doctype html>\n") and wire.endswith(b"</html>\n")
+    assert b"default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'" in wire
+    audit = HTMLAudit()
+    audit.feed(wire.decode("utf-8"))
+    audit.close()
+    assert audit.capture is None and len(audit.ids) == len(set(audit.ids))
+    def value(key):
+        return audit.values.get(key, [])
+    keys = ("asset_count", "file_bytes", "encoded_pixels")
+    assert value("metric-before") == [str(comparison["before"][k]) for k in keys]
+    assert value("metric-after") == [str(comparison["after"][k]) for k in keys]
+    assert value("metric-delta") == [f"+{comparison['delta'][k]}" if comparison["delta"][k] > 0
+                                     else str(comparison["delta"][k]) for k in keys]
+    groups = ("added", "removed", "metadata_changed")
+    counts = [len(comparison[g]) for g in groups]
+    assert value("count") == list(map(str, counts + [comparison["unchanged_count"]]))
+    labels = {"png": "PNG", "jpeg": "JPEG", "webp": "WebP"}
+    assert value("selected-formats") == [", ".join(labels[f] for f in comparison["selected_formats"])]
+    assert value("source-schema") == [str(comparison["source_schema_version"])]
+    assert value("added-title") == [f"Added inventory records ({counts[0]})"]
+    assert value("removed-title") == [f"Removed inventory records ({counts[1]})"]
+    assert value("metadata-changed-title") == [f"Metadata changed ({counts[2]})"]
+    paths = [row["path"].replace("\ufeff", r"\u{feff}") for group in groups for row in comparison[group]]
+    assert value("path") == paths
+    records = comparison["added"] + comparison["removed"] + [entry for row in comparison["metadata_changed"] for entry in (row["before"], row["after"])]
+    assert value("record-format") == [labels[r["format"]] for r in records]
+    assert value("record-dimensions") == [f"{r['width']} × {r['height']} px" for r in records]
+    assert value("record-bytes") == [str(r["bytes"]) for r in records]
+    expected_fields = []
+    for row in comparison["metadata_changed"]:
+        old, new = row["before"], row["after"]
+        fields = [label for label, keys in (("format", ("format",)), ("encoded dimensions", ("width", "height")), ("file bytes", ("bytes",)))
+                  if any(old[k] != new[k] for k in keys)]
+        expected_fields.append("Changed: " + ", ".join(fields))
+    assert value("change-fields") == expected_fields
+    assert audit.links == ["#added-title", "#removed-title", "#metadata-changed-title"] + ["#comparison-title"] * sum(n >= 20 for n in counts)
+    assert set(audit.ids) == {"comparison-title", "selected-formats", "source-schema", "changes-title", "totals-title", "added-title", "added-hint", "removed-title", "removed-hint", "metadata-changed-title", "metadata-changed-hint"}
+    return audit
+
+
+def invoke_html(cwd, before, after, comparison, form="after"):
+    inputs = [file_state(p) for p in (before, after)]
+    caller = snapshot(cwd)
+    args = (["--html", "--", str(before), str(after)] if form == "before" else [str(before), str(after), "--html"])
+    proc = subprocess.run([sys.executable, str(COMPARATOR), *args], cwd=cwd,
+                          capture_output=True, check=False, timeout=30)
+    assert proc.returncode == 0 and not proc.stderr, (proc.returncode, proc.stderr)
+    assert_html_model(proc.stdout, comparison)
+    assert inputs == [file_state(p) for p in (before, after)] and snapshot(cwd) == caller
+    return proc.stdout
 
 
 def snapshot(base):
@@ -163,12 +279,16 @@ def actual_cases(base):
         comp, wire = invoke(empty, before, after)
         assert_real_comparison(comp, schema, formats, maps)
         assert invoke(empty, before, after)[1] == wire
+        html = invoke_html(empty, before, after, comp)
+        assert invoke_html(empty, before, after, comp, form="before") == html
         reverse, _ = invoke(empty, after, before)
         assert reverse["delta"] == {key: -value for key, value in comp["delta"].items()}
         assert reverse["added"] == comp["removed"] and reverse["removed"] == comp["added"]
         assert reverse["metadata_changed"] == [dict(row, before=row["after"], after=row["before"])
                                                for row in comp["metadata_changed"]]
+        invoke_html(empty, after, before, reverse)
         same, _ = invoke(empty, before, before)
+        invoke_html(empty, before, before, same)
         assert not (same["added"] or same["removed"] or same["metadata_changed"])
         assert same["unchanged_count"] == len(old["assets"]) and all(v == 0 for v in same["delta"].values())
         assert snapshot(base) == before_snapshot
@@ -178,10 +298,12 @@ def actual_cases(base):
         write_report(shuffled, old)
         before_snapshot = snapshot(base)
         assert invoke(empty, shuffled, after)[1] == wire
+        assert invoke_html(empty, shuffled, after, comp) == html
         assert snapshot(base) == before_snapshot
         zero = reports / f"{i}-empty.json"
         scan(empty, flags, zero, 0)
         comp_zero, _ = invoke(empty, zero, zero)
+        invoke_html(empty, zero, zero, comp_zero)
         assert comp_zero["selected_formats"] == formats and all(v == 0 for v in comp_zero["delta"].values())
         assert comp_zero["before"] == {"asset_count": 0, "file_bytes": 0, "encoded_pixels": 0}
         pairs.append((before, after))
@@ -225,7 +347,10 @@ def synthetic_controls(cwd, reports, valid):
     pixels = 5 * ((1 << 31) - 1) ** 2
     assert pixels > U64_MAX
     assert result["delta"] == {"asset_count": -5, "file_bytes": -5 * U64_MAX, "encoded_pixels": -pixels}
-    assert invoke(cwd, new, old)[0]["delta"] == {"asset_count": 5, "file_bytes": 5 * U64_MAX, "encoded_pixels": pixels}
+    invoke_html(cwd, old, new, result)
+    reverse = invoke(cwd, new, old)[0]
+    assert reverse["delta"] == {"asset_count": 5, "file_bytes": 5 * U64_MAX, "encoded_pixels": pixels}
+    invoke_html(cwd, new, old, reverse)
     # Schema-level metadata labels are not reinterpreted as filenames. A
     # same-path format field difference is a metadata change, not a rename.
     a = {"path": "opaque label", "format": "png", "width": 1, "height": 1, "bytes": 33}
@@ -241,6 +366,7 @@ def synthetic_controls(cwd, reports, valid):
     assert [row["path"] for row in result["removed"]] == ["e\u0301.png"]
     assert result["metadata_changed"] == [{"path": "opaque label", "before": {k: v for k, v in a.items() if k != "path"},
                                            "after": {k: v for k, v in b.items() if k != "path"}}]
+    invoke_html(cwd, old, new, result)
     asset = {"path": "sprite.png", "width": 1, "height": 1, "bytes": 33}
     v1 = report(assets=[asset])
     malformed = [[], {}, dict(v1, schema_version=True), dict(v1, schema_version=2), dict(v1, complete=1),
@@ -283,23 +409,80 @@ def synthetic_controls(cwd, reports, valid):
     output_failure = 0
     full = Path("/dev/full")
     if os.name != "nt" and full.is_char_device():
-        with full.open("wb") as stream:
-            proc = subprocess.run([sys.executable, str(COMPARATOR), str(valid), str(valid)],
-                                  cwd=cwd, stdout=stream, stderr=subprocess.PIPE, check=False, timeout=30)
-        assert proc.returncode == 2 and proc.stderr == b"Could not write inventory comparison\n", proc.stderr
-        output_failure = 1
+        for flags in ([], ["--html"]):
+            with full.open("wb") as stream:
+                proc = subprocess.run([sys.executable, str(COMPARATOR), *flags, str(valid), str(valid)],
+                                      cwd=cwd, stdout=stream, stderr=subprocess.PIPE, check=False, timeout=30)
+            assert proc.returncode == 2 and proc.stderr == b"Could not write inventory comparison\n", proc.stderr
+            output_failure += 1
     assert snapshot(cwd) == caller_snapshot
     return 3, len(malformed) * 2 + 6, output_failure
 
 
+def max_png_header():
+    edge = (1 << 31) - 1
+    data = struct.pack(">IIBBBBB", edge, edge, 8, 6, 0, 0, 0)
+    return (b"\x89PNG\r\n\x1a\n" + struct.pack(">I", len(data)) + b"IHDR" + data
+            + struct.pack(">I", zlib.crc32(b"IHDR" + data) & 0xffffffff))
+
+
+def html_controls(base, cwd, reports):
+    # Actual maximum encoded PNG dimensions from tiny, header-only files.
+    # This is metadata validation, not pixel decoding or an allocation.
+    big = base / "huge-header-only"
+    big.mkdir()
+    edge = (1 << 31) - 1
+    for index in range(5):
+        (big / f"tile-{index}.png").write_bytes(max_png_header())
+    wide = reports / "actual-wide.json"
+    scan_report = scan(big, [], wide, 1)
+    assert scan_report["complete"] and len(scan_report["assets"]) == 5
+    empty = reports / "0-empty.json"
+    before = snapshot(base)
+    pixels = 5 * edge ** 2
+    assert pixels > U64_MAX
+    for first, second, expected_sign in ((empty, wide, 1), (wide, empty, -1)):
+        comparison, _ = invoke(cwd, first, second)
+        assert comparison["delta"]["encoded_pixels"] == expected_sign * pixels
+        invoke_html(cwd, first, second, comparison)
+    assert snapshot(base) == before
+
+    # Valid synthetic literal labels, not files or real content claims.
+    before_path, after_path = reports / "private before $.json", reports / "private after $.json"
+    old_paths = ["hero.png", " folder /tail.png", "b\ufeffom.png", "e\u0301.png", "meta <svg onload=\"x\"> & '.png"]
+    new_paths = ["he\u200bro.png", "hero\u200b.png", "é.png", "👩\u200d💻.png"]
+    def row(path):
+        return {"path": path, "format": "png", "width": 1, "height": 1, "bytes": 33}
+    write_report(before_path, report(4, list(map(row, old_paths)), ["png", "jpeg", "webp"]))
+    write_report(after_path, report(4, list(map(row, new_paths)), ["png", "jpeg", "webp"]))
+    before = snapshot(base)
+    comparison, _ = invoke(cwd, before_path, after_path)
+    assert [x["path"] for x in comparison["removed"]] == sorted(old_paths)
+    assert [x["path"] for x in comparison["added"]] == sorted(new_paths)
+    html = invoke_html(cwd, before_path, after_path, comparison)
+    audit = assert_html_model(html, comparison)
+    assert len(audit.values["path-note"]) == 3
+    assert b"1-based scalar position 3" in html and b"1-based scalar position 5" in html
+    assert b"1 leading ASCII space (U+0020), 1 trailing ASCII space (U+0020)" in html
+    assert b"private before $.json" not in html and b"private after $.json" not in html
+    assert b"&lt;svg onload=&quot;x&quot;&gt; &amp; &#x27;.png" in html
+    assert snapshot(base) == before
+
+
 def main():
+    global BASELINE
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--baseline", type=Path, help="pre-HTML comparator for exact default JSON/status/stderr parity")
+    args = parser.parse_args()
+    BASELINE = args.baseline.resolve() if args.baseline else None
     with tempfile.TemporaryDirectory(prefix="asset-inventory-compare-") as tmp:
         base = Path(tmp).resolve()
         cwd, reports, pairs, actual, invalid = actual_cases(base)
         synthetic, synthetic_invalid, output_failure = synthetic_controls(cwd, reports, pairs[0][0])
+        html_controls(base, cwd, reports)
         print(f"PASS: {actual} comparisons of actual scope reports, {invalid} actual mismatch/incomplete refusals; "
               f"{synthetic} synthetic metadata controls, {synthetic_invalid} invalid input refusals, "
-              f"{output_failure} OS output failure controls")
+              f"{output_failure} OS output failure controls; HTML parity, all scopes, exact large values, literal labels and no writes")
 
 
 if __name__ == "__main__":

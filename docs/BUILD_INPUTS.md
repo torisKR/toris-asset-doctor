@@ -182,6 +182,26 @@ toris-asset-doctor scan "My Game/Assets" --jpeg --webp --json > ../art-after.jso
 python3 examples/ci/compare_inventory.py ../art-before.json ../art-after.json
 ```
 
+For a self-contained visual comparison, choose the optional HTML output and
+open the redirected report locally in a browser:
+
+```sh
+python3 examples/ci/compare_inventory.py ../art-before.json ../art-after.json --html > ../art-comparison.html
+```
+
+The offline report shows exact before, after and signed metadata totals,
+counts of added, removed, changed and unchanged records, and the complete
+three path-ordered lists of changed records. The changed-record table
+shows format, encoded dimensions and file bytes side by side on wide
+screens and stacked on narrow screens. Section links are keyboard accessible;
+printing keeps the rows and hides the navigation. There are no scripts,
+external resources or links to assets. Visible **Path note** annotations
+identify leading/trailing ASCII spaces and zero-width spaces; a BOM displays
+as an explicit escape. Neither annotation nor display changes the exact
+comparison keys. Use the JSON output (still the default) for raw path labels
+and machine processing. The HTML report contains metadata and paths; share
+it only with people who may see those details.
+
 A scanner exit 1 may still produce a complete report with findings; that
 report can be compared. Do not compare incomplete scans. The example checks
 source schema versions 1 (PNG), 3 (PNG/JPEG), and 4 (PNG/WebP or
@@ -209,8 +229,9 @@ successfully inspected inventory records, not physical file creation/deletion,
 changes to findings, full image content, decoded pixels, or GPU memory. An
 asset that becomes unreadable or unsupported may disappear from the inventory;
 same metadata does not mean same content. It does not infer renames or read
-asset paths. It only reads the two supplied JSON files and emits JSON on
-stdout; redirect that output yourself if you want to keep it. Reports do not
+asset paths. It only reads the two supplied JSON files and emits JSON by
+default (or HTML when explicitly selected) on stdout; redirect that output
+yourself if you want to keep it. Reports do not
 prove which root or budget arguments were originally used, so verify those
 inputs separately.
 
