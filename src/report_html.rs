@@ -117,6 +117,16 @@ const FOLDER_STYLE: &str = r#".folder-summary{margin-top:12px;padding:12px;borde
 @media(max-width:470px){.folder-row{grid-template-columns:minmax(0,1fr);gap:2px}.folder-row dd{text-align:left}}
 "#;
 
+// Add these styles only when the rankings exist, keeping short reports
+// byte-for-byte unchanged. The links are ordinary document fragments.
+const RANK_LINK_STYLE: &str = r#".rank-link{display:block;min-height:44px;padding:4px 0;color:var(--teal);overflow-wrap:anywhere;text-decoration:underline}
+.rank-link .rank-jump-label{display:block;font-size:.87rem;font-weight:650}
+tr[id^="inventory-row-"]{scroll-margin-top:12px}
+tr[id^="inventory-row-"]:focus,tr[id^="inventory-row-"]:target{outline:3px solid #1f5bbb;outline-offset:-3px}
+@media screen and (prefers-color-scheme:dark){tr[id^="inventory-row-"]:focus,tr[id^="inventory-row-"]:target{outline-color:#8fbeff}}
+@media print{.rank-link{color:var(--ink);text-decoration:none;padding:0;min-height:0}.rank-link:focus-visible,tr[id^="inventory-row-"]:focus,tr[id^="inventory-row-"]:target{outline:none}.rank-link .rank-jump-label,.rank-jump-instruction{display:none}}
+"#;
+
 const HEADER_BODY: &str = r#"</style></head><body><main>
 <header class="hero" aria-labelledby="report-title">
 "#;
@@ -133,7 +143,7 @@ const HEADER_END_MIXED: &str = r#"<p class="eyebrow">TORIS / ASSET DOCTOR · LOC
 
 // Use the same terminal-control handling as text/JSON, plus invisible legacy
 // format controls and BOM for the static display. Escape HTML delimiters only
-// after considering control characters. No dynamic value is an attribute.
+// after considering control characters. No untrusted string is an attribute.
 fn text(out: &mut impl Write, value: &str) -> io::Result<()> {
     for c in value.chars() {
         match c {
@@ -154,7 +164,7 @@ fn text(out: &mut impl Write, value: &str) -> io::Result<()> {
     Ok(())
 }
 
-fn path(out: &mut impl Write, value: &str) -> io::Result<()> {
+fn path_code(out: &mut impl Write, value: &str) -> io::Result<()> {
     write!(out, r#"<code class="path" dir="ltr">"#)?;
     text(
         out,
@@ -164,14 +174,32 @@ fn path(out: &mut impl Write, value: &str) -> io::Result<()> {
             value
         },
     )?;
-    write!(out, "</code>")?;
+    write!(out, "</code>")
+}
+
+fn path(out: &mut impl Write, value: &str) -> io::Result<()> {
+    path_code(out, value)?;
     path_note(out, value)
 }
 
 // Only these two ambiguities get a note. Other Unicode spacing/shaping and
 // ordinary interior spaces are intentionally untouched. Component positions
 // count the original Unicode scalar values (not rendered glyphs/UTF-16 units).
+fn has_path_note(value: &str) -> bool {
+    value.split('/').any(|component| {
+        component.starts_with(' ') || component.ends_with(' ') || component.contains('\u{200b}')
+    })
+}
+
 fn path_note(out: &mut impl Write, value: &str) -> io::Result<()> {
+    path_note_with_rank_id(out, value, None)
+}
+
+fn path_note_with_rank_id(
+    out: &mut impl Write,
+    value: &str,
+    rank_id: Option<usize>,
+) -> io::Result<()> {
     let mut opened = false;
     for (index, component) in value.split('/').enumerate() {
         let leading = component.bytes().take_while(|&b| b == b' ').count();
@@ -183,10 +211,11 @@ fn path_note(out: &mut impl Write, value: &str) -> io::Result<()> {
         if opened {
             write!(out, "; ")?;
         } else {
-            write!(
-                out,
-                r#"<p class="hint path-note"><strong>Path note:</strong> "#
-            )?;
+            write!(out, r#"<p class="hint path-note""#)?;
+            if let Some(rank_id) = rank_id {
+                write!(out, r#" id="rank-path-note-{rank_id}""#)?;
+            }
+            write!(out, "><strong>Path note:</strong> ")?;
             opened = true;
         }
         write!(out, "component {}: ", index + 1)?;
@@ -750,16 +779,16 @@ impl RankMetric {
     }
 }
 
-// Keep just five references, irrespective of scan size. The source inventory
-// is not reordered. A descending numeric rank followed by ascending raw
-// relative path yields deterministic ties, independently of discovery order.
-fn largest_assets(assets: &[Asset], metric: RankMetric) -> Vec<&Asset> {
-    let mut leaders: Vec<&Asset> = Vec::with_capacity(LARGEST_COUNT);
-    for asset in assets {
+// Keep just five indexed references, irrespective of scan size. The source
+// inventory is not reordered. A descending numeric rank followed by ascending
+// raw relative path yields deterministic ties, independently of discovery order.
+fn largest_assets(assets: &[Asset], metric: RankMetric) -> Vec<(usize, &Asset)> {
+    let mut leaders: Vec<(usize, &Asset)> = Vec::with_capacity(LARGEST_COUNT);
+    for (index, asset) in assets.iter().enumerate() {
         let value = metric.value(asset);
         let position = leaders
             .iter()
-            .position(|leader| {
+            .position(|(_, leader)| {
                 value > metric.value(leader)
                     || (value == metric.value(leader) && asset.path < leader.path)
             })
@@ -768,19 +797,23 @@ fn largest_assets(assets: &[Asset], metric: RankMetric) -> Vec<&Asset> {
             if leaders.len() == LARGEST_COUNT {
                 leaders.pop();
             }
-            leaders.insert(position, asset);
+            leaders.insert(position, (index, asset));
         }
     }
     leaders
 }
 
-fn rankings(out: &mut impl Write, report: &ScanReport) -> io::Result<()> {
+// Return the bounded union of linked inventory indices. Only those rows
+// become fragment targets; even large inventories have at most ten of them.
+fn rankings(out: &mut impl Write, report: &ScanReport) -> io::Result<Vec<usize>> {
     if report.assets.len() <= LARGEST_COUNT {
-        return Ok(());
+        return Ok(Vec::new());
     }
+    let mut linked = Vec::with_capacity(2 * LARGEST_COUNT);
+    let mut occurrence = 0;
     writeln!(
         out,
-        r#"<details class="rank-details"><summary>Largest metadata records (top {LARGEST_COUNT} per metric)</summary><p class="hint rank-hint">Find larger assets before reviewing the full path-ordered inventory. Only observed metadata records are ranked. Ties use relative path order. File bytes and encoded pixel areas are not decoded memory."#
+        r#"<details class="rank-details"><summary>Largest metadata records (top {LARGEST_COUNT} per metric)</summary><p class="hint rank-hint">Find larger assets before reviewing the full path-ordered inventory. Only observed metadata records are ranked. Ties use relative path order. File bytes and encoded pixel areas are not decoded memory.<span class="rank-jump-instruction"> Use View in inventory to jump to a ranked record's exact row.</span>"#
     )?;
     if !report.complete {
         write!(out, " Observed subset only — the scan was incomplete.")?;
@@ -798,7 +831,11 @@ fn rankings(out: &mut impl Write, report: &ScanReport) -> io::Result<()> {
             out,
             r#"<section aria-labelledby="{id}"><h3 id="{id}">{title}</h3><ol class="rank-list">"#
         )?;
-        for asset in largest_assets(&report.assets, metric) {
+        for (index, asset) in largest_assets(&report.assets, metric) {
+            occurrence += 1;
+            if !linked.contains(&index) {
+                linked.push(index);
+            }
             write!(out, r#"<li><p class="number rank-value">"#)?;
             match metric {
                 RankMetric::Bytes => write!(out, "{} bytes", asset.bytes)?,
@@ -838,12 +875,35 @@ fn rankings(out: &mut impl Write, report: &ScanReport) -> io::Result<()> {
                     asset.format.label()
                 )?;
             }
-            path(out, &asset.path)?;
+            write!(
+                out,
+                r##"<a class="rank-link" href="#inventory-row-{}""##,
+                index + 1
+            )?;
+            // The same asset can occur in both rankings. Use its bounded
+            // occurrence number, not its path or inventory index, for IDs.
+            // Self-reference retains the normal link name and appends the
+            // existing visible explanation, even in a list of link names.
+            let rank_note_id = has_path_note(&asset.path).then_some(occurrence);
+            if let Some(rank_id) = rank_note_id {
+                write!(
+                    out,
+                    r#" id="rank-link-{rank_id}" aria-labelledby="rank-link-{rank_id} rank-path-note-{rank_id}""#
+                )?;
+            }
+            write!(out, ">")?;
+            path_code(out, &asset.path)?;
+            write!(
+                out,
+                r#"<span class="rank-jump-label">View in inventory</span></a>"#
+            )?;
+            path_note_with_rank_id(out, &asset.path, rank_note_id)?;
             writeln!(out, "</li>")?;
         }
         writeln!(out, "</ol></section>")?;
     }
-    writeln!(out, "</div></details>")
+    writeln!(out, "</div></details>")?;
+    Ok(linked)
 }
 
 pub(crate) fn write_html(
@@ -908,6 +968,9 @@ pub(crate) fn write_html(
     write!(out, "{HEADER}")?;
     if folders.is_some() {
         write!(out, "{FOLDER_STYLE}")?;
+    }
+    if report.assets.len() > LARGEST_COUNT {
+        write!(out, "{RANK_LINK_STYLE}")?;
     }
     write!(out, "{HEADER_BODY}")?;
     if report.include_webp {
@@ -1006,7 +1069,7 @@ pub(crate) fn write_html(
     if let Some(summary) = &folders {
         folder_summary(out, summary, report.complete)?;
     }
-    rankings(out, report)?;
+    let linked = rankings(out, report)?;
     if report.assets.is_empty() {
         writeln!(
             out,
@@ -1023,8 +1086,18 @@ pub(crate) fn write_html(
             r#"<details class="inventory-details" open><summary>Metadata records ({})</summary><div class="inventory-content"><table aria-labelledby="inventory-title" aria-describedby="inventory-hint"><colgroup><col><col class="metadata"></colgroup><thead><tr><th scope="col">{path_label}</th><th scope="col">{size_label}</th></tr></thead><tbody>"#,
             report.assets.len()
         )?;
-        for asset in &report.assets {
-            write!(out, "<tr><td>")?;
+        for (index, asset) in report.assets.iter().enumerate() {
+            if linked.contains(&index) {
+                // A generated row number, never a path-derived attribute.
+                // tabindex=-1 permits native fragment focus but adds no tab stop.
+                write!(
+                    out,
+                    r#"<tr id="inventory-row-{}" tabindex="-1"><td>"#,
+                    index + 1
+                )?;
+            } else {
+                write!(out, "<tr><td>")?;
+            }
             if report.explicit_formats() {
                 write!(
                     out,
@@ -1119,6 +1192,68 @@ mod tests {
     }
 
     #[test]
+    fn duplicate_rank_occurrences_label_only_paths_with_visible_notes() {
+        let paths = [
+            " leading.png",
+            "hero.png",
+            "hero\u{200b}.png",
+            "he\u{200b}ro.png",
+            "tile-a.png",
+            "tile-b.png",
+        ];
+        let report = ScanReport {
+            assets: paths
+                .into_iter()
+                .map(|path| Asset {
+                    format: ImageFormat::Png,
+                    path: path.to_owned(),
+                    width: 1,
+                    height: 1,
+                    bytes: 33,
+                })
+                .collect(),
+            complete: true,
+            ..ScanReport::default()
+        };
+        let mut out = Vec::new();
+        assert_eq!(rankings(&mut out, &report).unwrap(), [0, 1, 2, 3, 4]);
+        let html = String::from_utf8(out).unwrap();
+        for index in [1, 3, 4, 6, 8, 9] {
+            let label = format!(
+                r#" id="rank-link-{index}" aria-labelledby="rank-link-{index} rank-path-note-{index}""#
+            );
+            let note = format!(r#"<p class="hint path-note" id="rank-path-note-{index}">"#);
+            assert_eq!(html.matches(&label).count(), 1);
+            assert_eq!(html.matches(&note).count(), 1);
+        }
+        for index in [2, 5, 7, 10] {
+            assert!(!html.contains(&format!(r#"id="rank-link-{index}""#)));
+            assert!(!html.contains(&format!(r#"id="rank-path-note-{index}""#)));
+        }
+        assert_eq!(html.matches("aria-labelledby=\"rank-link-").count(), 6);
+        assert_eq!(
+            html.matches(
+                r##"href="#inventory-row-2"><code class="path" dir="ltr">hero.png</code>"##
+            )
+            .count(),
+            2
+        );
+        assert_eq!(html.matches("1-based scalar position 3").count(), 2);
+        assert_eq!(html.matches("1-based scalar position 5").count(), 2);
+        let mut ordinary = Vec::new();
+        path(&mut ordinary, "he\u{200b}ro.png").unwrap();
+        assert!(!String::from_utf8(ordinary)
+            .unwrap()
+            .contains("rank-path-note-"));
+        for input in ["", "ordinary space.png", "x\u{a0}.png", "x\u{200d}.png"] {
+            assert!(!has_path_note(input));
+        }
+        for input in [" /x.png", "a /x.png", "a/x\u{200b}.png"] {
+            assert!(has_path_note(input));
+        }
+    }
+
+    #[test]
     fn bounded_rankings_agree_with_full_sort_even_at_maximum_dimensions() {
         use crate::model::{ImageFormat, MAX_ENTRIES};
         let mut assets: Vec<_> = (0..MAX_ENTRIES)
@@ -1144,8 +1279,8 @@ mod tests {
         );
         let original = assets.clone();
         for metric in [RankMetric::Bytes, RankMetric::Pixels] {
-            let mut expected: Vec<_> = assets.iter().collect();
-            expected.sort_by(|a, b| {
+            let mut expected: Vec<_> = assets.iter().enumerate().collect();
+            expected.sort_by(|(_, a), (_, b)| {
                 metric
                     .value(b)
                     .cmp(&metric.value(a))
