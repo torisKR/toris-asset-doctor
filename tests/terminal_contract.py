@@ -246,6 +246,50 @@ def check_dimensions(dimensions, report, selected, scope):
         assert issue["message"] not in text
 
 
+def check_totals(raw, report, selected, scope):
+    # The JSON records and findings have already been checked against
+    # independent fixture metadata, lengths and the policy oracle.
+    assets = report["assets"]
+    labels = {"png": "PNG", "jpeg": "JPEG", "webp": "WebP"}
+    rows = [
+        f"Toris Asset Doctor | local {scope} inventory totals",
+        f"Checked {report['entries_seen']} directory entries; {len(assets)} {scope} metadata record(s).",
+        ("Status: complete." if report["complete"] else
+         "Status: incomplete (observed subset only; not exhaustive)."),
+        "Observed metadata totals by selected format:",
+    ]
+
+    def row(label, records):
+        size = sum(record["bytes"] for record in records)
+        area = sum(record["width"] * record["height"] for record in records)
+        return f"{label}: {len(records)} record(s); {size} file bytes; {area} encoded pixels."
+
+    rows.extend(row(f"  {labels[fmt]}", [a for a in assets if a.get("format", "png") == fmt])
+                for fmt in selected)
+    rows.append(row("Total observed", assets))
+    errors = sum(i["severity"] == "error" for i in report["issues"])
+    warnings = sum(i["severity"] == "warning" for i in report["issues"])
+    rows.extend([
+        f"{errors} error(s), {warnings} warning(s) (finding records, not unique files).",
+        "Each successfully inventoried path counts separately. File bytes are file lengths, not unique content or packaged size.",
+        "Encoded pixels sum width x height, not decoded pixels or GPU memory.",
+    ])
+    if "jpeg" in selected:
+        rows.append("JPEG dimensions are encoded frame dimensions; EXIF orientation is not applied.")
+    if "webp" in selected:
+        rows.append("WebP dimensions are encoded static dimensions; animation is not inventoried and EXIF orientation is not applied.")
+    rows.extend([
+        "Paths omitted; rerun without --totals for detailed findings, with --summary for counts by code, or with --json for per-file metadata.",
+        "Read-only check; no files changed. This is not a full image decoder.",
+    ])
+    text = raw.decode("utf-8", "strict")
+    assert text.splitlines() == rows, (text, rows)
+    for record in assets:
+        assert record["path"] not in text
+    for issue in report["issues"]:
+        assert issue["message"] not in text
+
+
 def main():
     target = Path(os.environ.get("CARGO_TARGET_DIR", REPO / "target"))
     default = target / "release" / ("toris-asset-doctor.exe" if os.name == "nt" else "toris-asset-doctor")
@@ -331,11 +375,11 @@ def main():
             cases.append(("optional", ["--require-format", "png"], optional, 2,
                           True, [("", "ASSET_REQUIRED_FORMAT_MISSING", "warning")]))
             # Every case's independent inventory/finding oracle determines exit,
-            # then all four terminal/JSON output modes must agree with those facts.
+            # then all five terminal/JSON output modes must agree with those facts.
             for root, options, wanted, entries, complete, findings in cases:
                 exit_code = 2 if not complete else int(bool(findings))
                 args = ["scan", root, *selection, *options]
-                modes = ("--json", "", "--summary", "--dimensions")
+                modes = ("--json", "", "--summary", "--dimensions", "--totals")
                 results = [invoke(binary, forward, args, exit_code, mode)
                            for mode in modes]
                 assert all(not result.stderr for result in results), (args, results)
@@ -343,8 +387,9 @@ def main():
                 check_report(report, schema, selected, wanted, entries, complete, findings)
                 check_terminal(results[1].stdout, results[2].stdout, report, scope)
                 check_dimensions(results[3].stdout, report, selected, scope)
+                check_totals(results[4].stdout, report, selected, scope)
                 # The other creation order, bare-root syntax and reordered format
-                # flags must not change any of the four byte-level reports.
+                # flags must not change any of the five byte-level reports.
                 for mode, result in zip(modes, results):
                     second = invoke(binary, reverse,
                                     [root, *options, *reversed(selection)], exit_code, mode)
@@ -363,15 +408,16 @@ def main():
             detail = invoke(binary, forward, args, 2, "")
             summary = invoke(binary, forward, args, 2, "--summary")
             dimensions = invoke(binary, forward, args, 2, "--dimensions")
-            assert not detail.stdout and not summary.stdout and not dimensions.stdout
-            assert detail.stderr == summary.stderr == dimensions.stderr
+            observed_totals = invoke(binary, forward, args, 2, "--totals")
+            assert not detail.stdout and not summary.stdout and not dimensions.stdout and not observed_totals.stdout
+            assert detail.stderr == summary.stderr == dimensions.stderr == observed_totals.stderr
             assert detail.stderr.decode("utf-8").strip() == (
                 f"toris-asset-doctor: {report['issues'][0]['message']}")
             groups += 1
-            calls += 4
+            calls += 5
         assert snapshot(base) == before, "asset trees changed during release CLI reports"
     print(f"PASS: {groups} independent catalog states, {calls} actual release CLI calls; "
-          "all format selections, detailed/summary/dimensions/JSON agreement, exact budgets, "
+          "all format selections, detailed/summary/dimensions/totals/JSON agreement, exact budgets, "
           "incomplete/empty/fatal exits, deterministic order, no asset writes")
 
 

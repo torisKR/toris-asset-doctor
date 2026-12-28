@@ -6,6 +6,7 @@ mod model;
 mod policy;
 mod report_dimensions;
 mod report_html;
+mod report_totals;
 mod scan;
 mod webp;
 

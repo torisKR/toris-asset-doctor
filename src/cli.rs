@@ -20,6 +20,7 @@ Examples:
   toris-asset-doctor scan ./assets --json
   toris-asset-doctor scan ./assets --summary
   toris-asset-doctor scan ./sprites --dimensions
+  toris-asset-doctor scan ./assets --totals
   toris-asset-doctor scan ./assets --require-assets --json
   toris-asset-doctor scan ./textures --webp --require-format webp --json
   toris-asset-doctor scan ./assets --min-assets 12 --json
@@ -42,7 +43,8 @@ Options:
   --html             Print one offline HTML report instead of text (not with --json).
   --summary          Print compact finding counts by severity/code.
   --dimensions       Print counts grouped by encoded width, height and format.
-                     Choose one of --json, --html, --summary or --dimensions.
+  --totals           Print observed counts, file bytes and encoded pixels by selected format.
+                     Choose one of --json, --html, --summary, --dimensions or --totals.
   --jpeg             Add .jpg/.jpeg encoded frame metadata (opt-in).
   --webp             Add static .webp encoded metadata (opt-in).
   --require-assets   Warn when a completed scan has no image metadata records.
@@ -99,6 +101,7 @@ enum Format {
     Html,
     Summary,
     Dimensions,
+    Totals,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -251,6 +254,22 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
                     format = Format::Html;
                     continue;
                 }
+                Some("--totals") if format == Format::Text => {
+                    format = Format::Totals;
+                    continue;
+                }
+                Some("--totals") if format != Format::Totals => {
+                    return Err(usage_error(
+                        "Choose only one of --totals, --dimensions, --summary, --json or --html.",
+                    ));
+                }
+                Some("--dimensions" | "--summary" | "--json" | "--html")
+                    if format == Format::Totals =>
+                {
+                    return Err(usage_error(
+                        "Choose only one of --totals, --dimensions, --summary, --json or --html.",
+                    ));
+                }
                 Some("--dimensions") if format == Format::Text => {
                     format = Format::Dimensions;
                     continue;
@@ -384,6 +403,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
                     | "--html"
                     | "--summary"
                     | "--dimensions"
+                    | "--totals"
                     | "--jpeg"
                     | "--webp"
                     | "--require-assets"
@@ -753,7 +773,12 @@ fn scan_and_report(
     };
     let mut report = match result {
         Ok(report) => report,
-        Err(message) if matches!(format, Format::Text | Format::Summary | Format::Dimensions) => {
+        Err(message)
+            if matches!(
+                format,
+                Format::Text | Format::Summary | Format::Dimensions | Format::Totals
+            ) =>
+        {
             writeln!(err, "toris-asset-doctor: {}", terminal_text(&message))?;
             return Ok(2);
         }
@@ -800,6 +825,7 @@ fn scan_and_report(
         Format::Text => write_human(out, &report)?,
         Format::Summary => write_summary(out, &report)?,
         Format::Dimensions => crate::report_dimensions::write_dimensions(out, &report)?,
+        Format::Totals => crate::report_totals::write_totals(out, &report)?,
         Format::Json => write_json(out, &report)?,
         Format::Html => {
             crate::report_html::write_html(out, &report, limits, budgets, flags.require_assets)?
