@@ -525,6 +525,8 @@ fn rankings_are_bounded_metric_specific_and_preserve_observed_inventory() {
     let small = f.html(&["scan", "assets", "--html"], 1);
     assert!(!small.contains(r#"class="rank-details""#));
     assert!(!small.contains(r#"class="hint rank-context""#));
+    assert!(!small.contains("inventory-row-"));
+    assert!(!small.contains("rank-link"));
     for &file in &files[5..] {
         put_file(file);
     }
@@ -569,6 +571,14 @@ fn rankings_are_bounded_metric_specific_and_preserve_observed_inventory() {
             "b-tie.png",
         ],
     );
+    let targets = |list: &str| -> Vec<usize> {
+        list.split(r##"href="#inventory-row-"##)
+            .skip(1)
+            .map(|rest| rest.split_once('"').unwrap().0.parse().unwrap())
+            .collect()
+    };
+    assert_eq!(targets(bytes), [5, 2, 3, 1, 6]);
+    assert_eq!(targets(pixels), [4, 6, 5, 7, 2]);
     assert!(pixels.contains("4611686014132420609 pixels (2147483647 × 2147483647 px)"));
     assert!(bytes.contains("1000 bytes"));
     // Both lists show their other metadata value without changing order.
@@ -621,7 +631,7 @@ fn rankings_are_bounded_metric_specific_and_preserve_observed_inventory() {
         .split_once("</ol>")
         .unwrap()
         .0;
-    assert!(mixed_bytes.contains(r#"16507 bytes</p><p class="hint rank-context">Encoded dimensions: <span class="number">1200 × 800 px (960000 pixels)</span></p><span class="badge format">JPEG</span><code class="path" dir="ltr">photo.jpg</code>"#));
+    assert!(mixed_bytes.contains(r##"16507 bytes</p><p class="hint rank-context">Encoded dimensions: <span class="number">1200 × 800 px (960000 pixels)</span></p><span class="badge format">JPEG</span><a class="rank-link" href="#inventory-row-8"><code class="path" dir="ltr">photo.jpg</code><span class="rank-jump-label">View in inventory</span></a>"##));
     assert!(mixed.contains("PNG/JPEG inventory (8)"));
     assert!(mixed.contains("960000 pixels (1200 × 800 px)"));
     let child = root.join("z-child");
@@ -996,5 +1006,93 @@ fn folder_overview_is_unchanged_by_required_format_finding_or_incomplete_suppres
         r#"<section class="format-summary""#,
     ] {
         assert_eq!(region(&partial, marker), region(&partial_required, marker));
+    }
+}
+
+#[test]
+fn ranked_inventory_targets_are_bounded_unique_and_thresholded() {
+    let f = Fixture::new();
+    let root = f.0.join("assets");
+    fs::create_dir(&root).unwrap();
+    for i in 1..=5 {
+        let mut payload = header(1, 1);
+        payload.resize(1000 + i, 0);
+        fs::write(root.join(format!("a-byte-{i}.png")), payload).unwrap();
+    }
+    let small = f.html(&["scan", "assets", "--html"], 0);
+    assert!(!small.contains("rank-link") && !small.contains("inventory-row-"));
+    let links = |html: &str| -> Vec<usize> {
+        html.split(r##"href="#inventory-row-"##)
+            .skip(1)
+            .map(|rest| rest.split_once('"').unwrap().0.parse().unwrap())
+            .collect()
+    };
+    let targets = |html: &str| -> Vec<usize> {
+        html.split(r#"<tr id="inventory-row-"#)
+            .skip(1)
+            .map(|rest| {
+                let (id, tail) = rest.split_once('"').unwrap();
+                assert!(tail.starts_with(r#" tabindex="-1"><td>"#));
+                id.parse().unwrap()
+            })
+            .collect()
+    };
+    fs::write(root.join("b-pixel-1.png"), header(101, 101)).unwrap();
+    let six = f.html(&["scan", "assets", "--html"], 0);
+    assert_eq!(links(&six), [5, 4, 3, 2, 1, 6, 1, 2, 3, 4]);
+    assert_eq!(targets(&six), [1, 2, 3, 4, 5, 6]);
+    for i in 2..=5 {
+        fs::write(
+            root.join(format!("b-pixel-{i}.png")),
+            header(100 + i, 100 + i),
+        )
+        .unwrap();
+    }
+    for i in 1..=2 {
+        fs::write(root.join(format!("z-unranked-{i}.png")), header(2, 2)).unwrap();
+    }
+    let html = f.html(&["scan", "assets", "--html"], 0);
+    assert_eq!(links(&html), [5, 4, 3, 2, 1, 10, 9, 8, 7, 6]);
+    assert_eq!(targets(&html), (1..=10).collect::<Vec<_>>());
+    assert_eq!(html.matches(r#"class="rank-jump-label""#).count(), 10);
+    assert_eq!(
+        html.matches(r#"<tr><td><code class="path" dir="ltr">z-unranked-"#)
+            .count(),
+        2
+    );
+    let table = html
+        .split_once("<tbody>")
+        .unwrap()
+        .1
+        .split_once("</tbody>")
+        .unwrap()
+        .0;
+    let rows: Vec<_> = table.split("<tr").skip(1).collect();
+    assert_eq!(rows.len(), 12);
+    for (index, row) in rows.iter().take(10).enumerate() {
+        assert!(row.starts_with(&format!(
+            r#" id="inventory-row-{}" tabindex="-1">"#,
+            index + 1
+        )));
+        let path = if index < 5 {
+            format!("a-byte-{}.png", index + 1)
+        } else {
+            format!("b-pixel-{}.png", index - 4)
+        };
+        assert!(row.contains(&path));
+    }
+    assert_eq!(html, f.html(&["--html", "assets"], 0));
+    for mode in [
+        &[][..],
+        &["--json"][..],
+        &["--summary"][..],
+        &["--dimensions"][..],
+    ] {
+        let args: Vec<_> = ["scan", "assets"]
+            .into_iter()
+            .chain(mode.iter().copied())
+            .collect();
+        let output = String::from_utf8(f.run(&args, 0).stdout).unwrap();
+        assert!(!output.contains("inventory-row-") && !output.contains("View in inventory"));
     }
 }

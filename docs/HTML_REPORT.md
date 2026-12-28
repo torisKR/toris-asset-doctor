@@ -139,14 +139,25 @@ incomplete reports rank the observed subset only. Malformed headers without
 a metadata record do not appear in the lists. The original full inventory below stays
 ordered by relative path. These rankings are a triage aid, not additional
 warnings or an estimate of memory after decoding. The lists are optional and
-initially collapsed, and can be opened with Enter or Space.
+initially collapsed, and can be opened with Enter or Space. Each ranked path
+has a **View in inventory** link to its exact row in the full inventory,
+including when the row appears in both rankings. The links use document-local
+numeric row IDs, not file links or filename-derived IDs. In Chromium the
+native fragment opens a collapsed inventory and focuses the matching row;
+Shift+Tab returns to the inventory disclosure control. Only ranked records
+receive row targets (at most ten), with no added sequential tab stops in the
+inventory. Printing retains the ranked paths and values but omits the link
+action labels, instructions and row-focus highlight.
 
 A **Path note** identifies leading or trailing ASCII spaces (U+0020) in
 individual path components, or zero-width spaces (U+200B). Component numbers
 are 1-based, counting from the scan root; U+200B positions count raw Unicode
 scalar values within that component, starting at 1. Consecutive positions are
 shown as a range. A note is a display aid, not a new scan finding, and is
-separate from the path text. Select only the path code to copy it; use the
+separate from the path text. When a ranked path has a note, the corresponding
+link's accessible name also includes that existing visible explanation so
+otherwise confusable paths can be distinguished without relying on invisible
+characters being announced. Select only the path code to copy it; use the
 JSON report for exact machine-readable names (HTML still shows its existing
 escapes for control characters). Ordinary interior spaces and other Unicode
 spacing or shaping characters are not annotated.
