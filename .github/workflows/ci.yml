@@ -51,6 +51,8 @@ jobs:
         run: python tests/preflight_verify.py
       - name: Draft and verify named requirements from actual clean baseline reports
         run: python tests/freeze_requirements.py
+      - name: Verify exact overlay keys across actual selected preflight roots
+        run: python tests/verify_overlay.py
       - name: Exercise source-action wrapper and literal inputs
         if: runner.os == 'Linux'
         env:
