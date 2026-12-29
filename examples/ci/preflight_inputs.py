@@ -30,6 +30,7 @@ VALUE_OPTIONS = {
     "--max-total-file-bytes": None,
     "--max-total-image-pixels": None,
     "--dimension-multiple": "x",
+    "--max-grid-cells": None,
     "--aspect-ratio": ":",
     "--exact-dimensions": "x",
 }
@@ -253,6 +254,44 @@ def unique_filename_matches(report, schema, options):
     return observed == expected
 
 
+def grid_budget_matches(report, schema, options):
+    if "--dimension-multiple" not in options:
+        return False
+    width, height = (int(x.lstrip("0")) for x in
+                     options[options.index("--dimension-multiple") + 1].split("x"))
+    maximum = int(options[options.index("--max-grid-cells") + 1].lstrip("0"))
+    formats = ["png"] + [fmt for fmt in ("jpeg", "webp") if f"--{fmt}" in options]
+    if (not 1 <= width <= (1 << 32) - 1 or not 1 <= height <= (1 << 32) - 1
+            or not 1 <= maximum <= (1 << 64) - 1
+            or (schema == 4 and report.get("selected_formats") != formats)):
+        return False
+    expected = set()
+    paths = set()
+    for asset in report["assets"]:
+        if not isinstance(asset, dict):
+            return False
+        fmt = asset.get("format") if schema != 1 else "png"
+        path = asset.get("path")
+        w, h = asset.get("width"), asset.get("height")
+        if (fmt not in formats or (schema == 1 and "format" in asset)
+                or not isinstance(path, str) or not path or path in paths
+                or type(w) is not int or type(h) is not int
+                or not 1 <= w <= (1 << 32) - 1 or not 1 <= h <= (1 << 32) - 1
+                or type(asset.get("bytes")) is not int or not 1 <= asset["bytes"] <= (1 << 64) - 1):
+            return False
+        paths.add(path)
+        if w % width == 0 and h % height == 0 and (w // width) * (h // height) > maximum:
+            expected.add(path)
+    observed = set()
+    for issue in report["issues"]:
+        if isinstance(issue, dict) and issue.get("code") == "ASSET_GRID_CELL_COUNT_LARGE":
+            path = issue.get("path")
+            if (issue.get("severity") != "warning" or not isinstance(path, str) or path in observed):
+                return False
+            observed.add(path)
+    return observed == expected
+
+
 def json_matches_status(path, code, job):
     report = read_json(path)
     schema = 4 if "--webp" in job["options"] else 3 if "--jpeg" in job["options"] else 1
@@ -263,6 +302,8 @@ def json_matches_status(path, code, job):
     if FORMAT_BUDGET_OPTION in job["options"] and not format_budget_matches(report, schema, job["options"]):
         return False
     if "--require-unique-filenames" in job["options"] and not unique_filename_matches(report, schema, job["options"]):
+        return False
+    if "--max-grid-cells" in job["options"] and not grid_budget_matches(report, schema, job["options"]):
         return False
     if code == 0:
         minimum = int(job["require_assets"])

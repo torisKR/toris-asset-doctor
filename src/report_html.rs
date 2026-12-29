@@ -626,6 +626,18 @@ fn configured_settings(
             )?;
         }
     }
+    if budgets.max_grid_cells.is_some() {
+        write!(
+            out,
+            " Grid cell counts describe potential uniform-grid slots in aligned encoded images, not actual frames."
+        )?;
+        if !report.complete {
+            write!(
+                out,
+                " Only observed aligned records are reviewed while the scan is incomplete."
+            )?;
+        }
+    }
     writeln!(
         out,
         r#"</p><table aria-labelledby="policy-settings-title" aria-describedby="policy-settings-hint"><colgroup><col><col class="metadata"></colgroup><thead><tr><th scope="col">Option</th><th scope="col">Effective value</th></tr></thead><tbody>"#
@@ -659,6 +671,9 @@ fn configured_settings(
             "--dimension-multiple",
             format_args!("{}x{}", value.width, value.height),
         )?;
+    }
+    if let Some(value) = budgets.max_grid_cells {
+        setting(out, "--max-grid-cells", value)?;
     }
     if let Some(value) = budgets.aspect_ratio {
         setting(

@@ -140,6 +140,12 @@ exact case-sensitive filename conflict (extension included) per path; this
 is independent of full-path case collision checks. See the
 [filename uniqueness guide](BUDGETS.md#optional-exact-filename-uniqueness).
 
+For regular-grid sheets, add `--dimension-multiple`, `16x8`,
+`--max-grid-cells` and `64` as separate lines in `scan-options`. The
+optional per-aligned-image maximum counts potential uniform-grid slots
+from encoded dimensions, not actual frames. See the
+[grid capacity guide](BUDGETS.md#optional-uniform-grid-capacity).
+
 The action exposes two step outputs:
 
 - `exit-code`: `0` (complete, no findings), `1` (complete with findings), or

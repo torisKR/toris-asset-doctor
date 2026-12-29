@@ -60,6 +60,7 @@ pub struct Budgets {
     pub max_assets: Option<usize>,
     pub required_format: Option<ImageFormat>,
     pub dimension_multiple: Option<DimensionMultiple>,
+    pub max_grid_cells: Option<NonZeroU64>,
     pub aspect_ratio: Option<AspectRatio>,
     pub exact_dimensions: Option<ExactDimensions>,
     pub power_of_two: bool,
@@ -81,6 +82,7 @@ impl Default for Budgets {
             max_assets: None,
             required_format: None,
             dimension_multiple: None,
+            max_grid_cells: None,
             aspect_ratio: None,
             exact_dimensions: None,
             power_of_two: false,
@@ -360,6 +362,23 @@ pub fn evaluate(assets: &[Asset], budgets: &Budgets) -> Vec<Issue> {
                         asset.width, asset.height
                     ),
                 ));
+            } else if let Some(maximum) = budgets.max_grid_cells {
+                // Only an exactly aligned image has a uniform grid under
+                // the declared cell dimensions. Both quotients fit in u32;
+                // widening before multiplication preserves every slot.
+                let columns = asset.width / width;
+                let rows = asset.height / height;
+                let cells = u64::from(columns) * u64::from(rows);
+                if cells > maximum.get() {
+                    issues.push(Issue::warning(
+                        "ASSET_GRID_CELL_COUNT_LARGE",
+                        &asset.path,
+                        format!(
+                            "{format} aligned dimensions {} x {} px fit {columns} x {rows} uniform {width} x {height} px cells ({cells} potential grid slots), above the project maximum of {maximum}. Review the sheet; this is not an actual frame count.",
+                            asset.width, asset.height
+                        ),
+                    ));
+                }
             }
         }
         if let Some(ratio) = budgets.aspect_ratio {
@@ -478,6 +497,66 @@ mod tests {
             width,
             height,
             bytes,
+        }
+    }
+
+    #[test]
+    fn grid_capacity_counts_only_aligned_records_and_widens_before_multiplication() {
+        let cell = DimensionMultiple {
+            width: NonZeroU32::new(8).unwrap(),
+            height: NonZeroU32::new(4).unwrap(),
+        };
+        let mut budgets = Budgets {
+            dimension_multiple: Some(cell),
+            max_grid_cells: NonZeroU64::new(8),
+            ..Budgets::default()
+        };
+        let records = [
+            asset("equal.png", 16, 16, 80),
+            asset("over.png", 24, 16, 80),
+            asset("misaligned.png", 25, 16, 80),
+            asset("undersized.png", 4, 4, 80),
+        ];
+        let issues = evaluate(&records, &budgets);
+        let grid: Vec<_> = issues
+            .iter()
+            .filter(|i| i.code == "ASSET_GRID_CELL_COUNT_LARGE")
+            .collect();
+        assert_eq!(grid.len(), 1);
+        assert_eq!(grid[0].path, "over.png");
+        assert!(grid[0]
+            .message
+            .contains("3 x 4 uniform 8 x 4 px cells (12 potential grid slots)"));
+        assert_eq!(
+            issues
+                .iter()
+                .filter(|i| i.code == "PNG_DIMENSION_MISALIGNED")
+                .count(),
+            2
+        );
+        budgets.max_grid_cells = None;
+        assert!(!evaluate(&records, &budgets)
+            .iter()
+            .any(|i| i.code == "ASSET_GRID_CELL_COUNT_LARGE"));
+
+        budgets.dimension_multiple = Some(DimensionMultiple {
+            width: NonZeroU32::new(1).unwrap(),
+            height: NonZeroU32::new(1).unwrap(),
+        });
+        let max = u64::from(u32::MAX) * u64::from(u32::MAX);
+        let big = [asset("widened.png", u32::MAX, u32::MAX, 80)];
+        for (maximum, expected) in [(max - 1, 1), (max, 0), (u64::MAX, 0)] {
+            budgets.max_grid_cells = NonZeroU64::new(maximum);
+            let actual: Vec<_> = evaluate(&big, &budgets)
+                .into_iter()
+                .filter(|i| i.code == "ASSET_GRID_CELL_COUNT_LARGE")
+                .collect();
+            assert_eq!(actual.len(), expected);
+            if expected == 1 {
+                assert!(actual[0]
+                    .message
+                    .contains(&format!("{max} potential grid slots")));
+            }
         }
     }
 

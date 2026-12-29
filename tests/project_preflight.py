@@ -518,6 +518,93 @@ print(json.dumps(data)); sys.exit(status)
     return len(cases), 3, len(bad)
 
 
+def grid_capacity_cases(base):
+    workspace = base / "sprite-grid project"
+    workspace.mkdir()
+    mixed = workspace / "-Sheets $(literal)"
+    (mixed / "z/deep").mkdir(parents=True)
+    for name, fixture in (
+        ("a-equal.png", SOURCE / "examples/demo/clean/gem.png"),
+        ("b-over.png", SOURCE / "examples/demo/clean/tile.png"),
+        ("c-photo.jpg", SOURCE / "tests/fixtures/jpeg/orientation-6.jpg"),
+        ("d-atlas.webp", SOURCE / "tests/fixtures/webp/aligned.webp"),
+        ("e-misaligned.jpg", SOURCE / "tests/fixtures/jpeg/baseline-exif.jpg"),
+        ("z/deep/late.png", SOURCE / "examples/demo/clean/tile.png"),
+    ):
+        shutil.copyfile(fixture, mixed / name)
+    (workspace / "empty").mkdir()
+    before = snapshot(workspace)
+    flag = "--max-grid-cells"
+    grid = ("--dimension-multiple", "8x4")
+    cases = [
+        (job("grid-old", mixed, options=grid), 0, []),
+        (job("grid-png", mixed, options=grid + (flag, "8")), 1, ["b-over.png", "z/deep/late.png"]),
+        (job("grid-mixed", mixed, options=(flag, "8", "--jpeg", "--webp") + grid), 1,
+         ["b-over.png", "c-photo.jpg", "d-atlas.webp", "z/deep/late.png"]),
+        (job("grid-partial", mixed, options=grid + (flag, "8", "--max-depth", "1")), 2, ["b-over.png"]),
+        (job("grid-summary", mixed, "summary", options=grid + (flag, "8")), 1, None),
+        (job("grid-html", mixed, "html", options=grid + (flag, "8")), 1, None),
+        (job("grid-empty", "empty", required=False, options=grid + (flag, "1")), 0, []),
+        (job("grid-combined", mixed, options=grid + (flag, "8", "--max-format-total-file-bytes", "png:1",
+                                                    "--require-unique-filenames")), 1, ["b-over.png", "z/deep/late.png"]),
+        (job("grid-missing-cell", mixed, options=(flag, "8")), 2, None),
+        (job("grid-overflow", mixed, options=grid + (flag, "18446744073709551616")), 2, None),
+    ]
+    manifest, reports = base / "grid-project.json", base / "grid-reports"
+    jobs = [entry for entry, _, _ in cases]
+    write_manifest(manifest, jobs)
+    verify(workspace, jobs, reports, run(workspace, manifest, reports), [code for _, code, _ in cases])
+    for entry, _, expected in cases:
+        if expected is not None:
+            doc = json.loads((reports / f"root-{entry['id']}.json").read_bytes())
+            found = [x["path"] for x in doc["issues"] if x["code"] == "ASSET_GRID_CELL_COUNT_LARGE"]
+            assert found == expected, (entry, found)
+            if entry["id"] == "grid-partial":
+                assert not doc["complete"]
+            if entry["id"] == "grid-combined":
+                assert any(x["code"] == "ASSET_FORMAT_TOTAL_FILE_BYTES_LARGE" for x in doc["issues"])
+    assert snapshot(workspace) == before
+    refusals = ([flag], [flag, "0"], [flag, "+1"], [flag, "1", flag, "2"])
+    for i, options in enumerate(refusals):
+        write_manifest(manifest, [job("invalid", mixed, options=grid+tuple(options))])
+        destination = base / f"grid-invalid-{i}"
+        p = run(workspace, manifest, destination)
+        assert p.returncode == 2 and not p.stdout and not destination.exists()
+    assert snapshot(workspace) == before
+
+    # Test-only fake doctor: exact grid warning reconciliation (including
+    # incomplete observed data) must not trust a wrong status or path set.
+    (workspace / "scan").write_text("""import json, sys
+root = sys.argv[-1]
+asset = lambda path,w,h: dict(path=path,width=w,height=h,bytes=152)
+issue = lambda path,severity="warning": dict(path=path,severity=severity,code="ASSET_GRID_CELL_COUNT_LARGE",message="test")
+a=asset("sheet.png",32,16)
+data=dict(schema_version=1,complete=True,assets=[a],issues=[issue(a["path"])])
+status=1
+if root == "missing": data["issues"]=[]; status=0
+elif root == "wrong": data["issues"]=[issue("other.png")]
+elif root == "duplicate": data["issues"].append(data["issues"][0])
+elif root == "severity": data["issues"]=[issue(a["path"],"error")]
+elif root == "misaligned": data["assets"]=[asset("sheet.png",33,16)]
+elif root == "equality": data["assets"]=[asset("sheet.png",16,16)]
+elif root == "partial-missing": data["complete"]=False;data["issues"]=[];status=2
+elif root == "asset-duplicate": data["assets"].append(a)
+else: raise AssertionError(root)
+print(json.dumps(data)); sys.exit(status)
+""", encoding="utf-8")
+    bad = [("missing",0),("wrong",1),("duplicate",1),("severity",1),
+           ("misaligned",1),("equality",1),("partial-missing",2),("asset-duplicate",1)]
+    jobs = [job("grid-bad-" + name, name, options=grid + (flag,"8")) for name,_ in bad]
+    write_manifest(manifest, jobs)
+    destination = base / "grid-bad-reports"
+    out = run(workspace, manifest, destination, doctor=sys.executable)
+    assert out.returncode == 2
+    rows = json.loads((destination / "results.json").read_bytes())["roots"]
+    assert [r["scanner_exit_code"] for r in rows] == [status for _,status in bad]
+    assert all(r["exit_code"] == 2 and r["json_matches_status"] is False for r in rows)
+    return len(cases), len(refusals), len(bad)
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix="asset-ci-") as tmp:
         base = Path(tmp).resolve()
@@ -525,8 +612,10 @@ def main():
         rejected = refusals(base, workspace, literal, clean, before)
         controls = failure_controls(base, workspace)
         name_roots, name_refused, name_controls = filename_policy_cases(base)
-        print(f"PASS: {roots + name_roots} actual root reports match release CLI; "
-              f"{rejected + name_refused} setup refusals; {controls + name_controls} failure controls")
+        grid_roots, grid_refused, grid_controls = grid_capacity_cases(base)
+        print(f"PASS: {roots + name_roots + grid_roots} actual root reports match release CLI; "
+              f"{rejected + name_refused + grid_refused} setup refusals; "
+              f"{controls + name_controls + grid_controls} failure controls")
 
 
 if __name__ == "__main__":
