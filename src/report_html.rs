@@ -626,6 +626,18 @@ fn configured_settings(
             )?;
         }
     }
+    if budgets.max_relative_path_bytes.is_some() {
+        write!(
+            out,
+            " Relative asset-key bytes count raw UTF-8 relative paths, including separators and extensions, not OS path length."
+        )?;
+        if !report.complete {
+            write!(
+                out,
+                " Only observed paths are reviewed while the scan is incomplete."
+            )?;
+        }
+    }
     writeln!(
         out,
         r#"</p><table aria-labelledby="policy-settings-title" aria-describedby="policy-settings-hint"><colgroup><col><col class="metadata"></colgroup><thead><tr><th scope="col">Option</th><th scope="col">Effective value</th></tr></thead><tbody>"#
@@ -679,6 +691,9 @@ fn configured_settings(
     }
     if budgets.lowercase_paths {
         setting(out, "--lowercase-paths", "Enabled")?;
+    }
+    if let Some(value) = budgets.max_relative_path_bytes {
+        setting(out, "--max-relative-path-bytes", value)?;
     }
     if budgets.require_unique_filenames {
         setting(out, "--require-unique-filenames", "Enabled")?;

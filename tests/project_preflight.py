@@ -518,6 +518,86 @@ print(json.dumps(data)); sys.exit(status)
     return len(cases), 3, len(bad)
 
 
+def relative_key_budget_cases(base):
+    workspace = base / "asset key project"
+    workspace.mkdir()
+    mixed = workspace / "-Assets $(literal)"
+    inputs = [
+        ("a/漢.png", SOURCE / "examples/demo/clean/gem.png"),
+        ("b/🙂.png", SOURCE / "examples/demo/clean/gem.png"),
+        ("c/写真.jpg", SOURCE / "tests/fixtures/jpeg/orientation-6.jpg"),
+        ("d/絵.webp", SOURCE / "tests/fixtures/webp/aligned.webp"),
+        ("z/deep/late.png", SOURCE / "examples/demo/clean/tile.png"),
+    ]
+    for name, fixture in inputs:
+        path=mixed/name;path.parent.mkdir(parents=True,exist_ok=True);shutil.copyfile(fixture,path)
+    (workspace/"empty").mkdir()
+    before=snapshot(workspace)
+    flag="--max-relative-path-bytes"
+    cases=[
+        (job("key-default",mixed),0,[]),
+        (job("key-png",mixed,options=(flag,"9")),1,["b/🙂.png","z/deep/late.png"]),
+        (job("key-mixed",mixed,options=("--jpeg","--webp",flag,"9")),1,
+         ["b/🙂.png","c/写真.jpg","d/絵.webp","z/deep/late.png"]),
+        (job("key-partial",mixed,options=(flag,"9","--max-depth","1")),2,["b/🙂.png"]),
+        (job("key-summary",mixed,"summary",options=(flag,"9")),1,None),
+        (job("key-html",mixed,"html",options=(flag,"9")),1,None),
+        (job("key-empty","empty",required=False,options=(flag,"1")),0,[]),
+        (job("key-max",mixed,options=(flag,"18446744073709551615")),0,[]),
+        (job("key-combined",mixed,options=(flag,"9","--require-unique-filenames","--max-format-total-file-bytes","png:1")),1,
+         ["b/🙂.png","z/deep/late.png"]),
+        (job("key-overflow",mixed,options=(flag,"18446744073709551616")),2,None),
+    ]
+    manifest,reports=base/"key-project.json",base/"key-reports"
+    jobs=[j for j,_,_ in cases]
+    write_manifest(manifest,jobs)
+    verify(workspace,jobs,reports,run(workspace,manifest,reports),[c for _,c,_ in cases])
+    for entry,_,expected in cases:
+        if expected is not None:
+            doc=json.loads((reports/f"root-{entry['id']}.json").read_bytes())
+            found=[i["path"] for i in doc["issues"] if i["code"]=="ASSET_RELATIVE_PATH_BYTES_LARGE"]
+            assert found==expected
+            if entry["id"]=="key-partial":assert not doc["complete"]
+            if entry["id"]=="key-combined":assert any(i["code"]=="ASSET_FORMAT_TOTAL_FILE_BYTES_LARGE" for i in doc["issues"])
+    assert snapshot(workspace)==before
+    refusals=([flag],[flag,"0"],[flag,"+1"],[flag,"1",flag,"2"])
+    for i,options in enumerate(refusals):
+        write_manifest(manifest,[job("invalid",mixed,options=options)])
+        dest=base/f"key-invalid-{i}"
+        p=run(workspace,manifest,dest);assert p.returncode==2 and not p.stdout and not dest.exists()
+    assert snapshot(workspace)==before
+    # The fake doctor is a test-only local stand-in. Actual scanner parity
+    # was established above; here reject false UTF-8 path-budget claims.
+    (workspace/"scan").write_text("""import json,sys
+root=sys.argv[-1]
+asset=lambda path:dict(path=path,width=16,height=16,bytes=152)
+issue=lambda path,severity="warning":dict(path=path,severity=severity,code="ASSET_RELATIVE_PATH_BYTES_LARGE",message="test")
+a,b=asset("a/漢.png"),asset("b/🙂.png")
+doc=dict(schema_version=1,complete=True,assets=[a,b],issues=[issue(b["path"])])
+status=1
+if root=="missing":doc["issues"]=[];status=0
+elif root=="equality":doc["issues"]=[issue(a["path"])]
+elif root=="wrong":doc["issues"]=[issue("other.png")]
+elif root=="duplicate":doc["issues"].append(doc["issues"][0])
+elif root=="severity":doc["issues"]=[issue(b["path"],"error")]
+elif root=="partial-missing":doc["complete"]=False;doc["issues"]=[];status=2
+elif root=="asset-duplicate":doc["assets"].append(a)
+elif root=="surrogate":doc["assets"][1]=asset("b/"+chr(0xd800)+".png")
+else:raise AssertionError(root)
+print(json.dumps(doc));sys.exit(status)
+""",encoding="utf-8")
+    bad=[("missing",0),("equality",1),("wrong",1),("duplicate",1),("severity",1),("partial-missing",2),("asset-duplicate",1),("surrogate",1)]
+    jobs=[job("key-bad-"+name,name,options=(flag,"9")) for name,_ in bad]
+    write_manifest(manifest,jobs)
+    dest=base/"key-bad-reports"
+    p=run(workspace,manifest,dest,doctor=sys.executable)
+    assert p.returncode==2
+    rows=json.loads((dest/"results.json").read_bytes())["roots"]
+    assert [r["scanner_exit_code"] for r in rows]==[status for _,status in bad]
+    assert all(r["exit_code"]==2 and r["json_matches_status"] is False for r in rows)
+    return len(cases),len(refusals),len(bad)
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix="asset-ci-") as tmp:
         base = Path(tmp).resolve()
@@ -525,8 +605,10 @@ def main():
         rejected = refusals(base, workspace, literal, clean, before)
         controls = failure_controls(base, workspace)
         name_roots, name_refused, name_controls = filename_policy_cases(base)
-        print(f"PASS: {roots + name_roots} actual root reports match release CLI; "
-              f"{rejected + name_refused} setup refusals; {controls + name_controls} failure controls")
+        key_roots, key_refused, key_controls = relative_key_budget_cases(base)
+        print(f"PASS: {roots + name_roots + key_roots} actual root reports match release CLI; "
+              f"{rejected + name_refused + key_refused} setup refusals; "
+              f"{controls + name_controls + key_controls} failure controls")
 
 
 if __name__ == "__main__":

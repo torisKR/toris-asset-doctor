@@ -64,6 +64,7 @@ pub struct Budgets {
     pub exact_dimensions: Option<ExactDimensions>,
     pub power_of_two: bool,
     pub lowercase_paths: bool,
+    pub max_relative_path_bytes: Option<NonZeroU64>,
     pub require_unique_filenames: bool,
 }
 
@@ -85,6 +86,7 @@ impl Default for Budgets {
             exact_dimensions: None,
             power_of_two: false,
             lowercase_paths: false,
+            max_relative_path_bytes: None,
             require_unique_filenames: false,
         }
     }
@@ -423,6 +425,20 @@ pub fn evaluate(assets: &[Asset], budgets: &Budgets) -> Vec<Issue> {
                 format!("Relative {format} path contains uppercase ASCII letters (A-Z). Review your project's lowercase naming convention."),
             ));
         }
+        if let Some(maximum) = budgets.max_relative_path_bytes {
+            // Rust string length is the byte count of the raw UTF-8
+            // slash-separated relative label, not the display/JSON form.
+            let bytes = asset.path.len();
+            if (bytes as u128) > u128::from(maximum.get()) {
+                issues.push(Issue::warning(
+                    "ASSET_RELATIVE_PATH_BYTES_LARGE",
+                    &asset.path,
+                    format!(
+                        "Reported relative {format} path uses {bytes} UTF-8 bytes, above the project key budget of {maximum} bytes. Review the relative asset key; this is not an OS path-length limit."
+                    ),
+                ));
+            }
+        }
         names.push((
             asset.format,
             asset.path.to_ascii_lowercase(),
@@ -479,6 +495,38 @@ mod tests {
             height,
             bytes,
         }
+    }
+
+    #[test]
+    fn relative_key_budget_counts_raw_utf8_not_codepoints_or_display_escapes() {
+        let assets = [
+            asset("a/漢.png", 16, 16, 100),       // 9
+            asset("b/🙂.png", 16, 16, 100),       // 10
+            asset("c/é.png", 16, 16, 100),        // 8
+            asset("d/e\u{301}.png", 16, 16, 100), // 9 (distinct raw spelling)
+            asset("e/\u{200b}.png", 16, 16, 100), // 9 even if report displays a note
+            asset("한글/🙂.png", 16, 16, 100),    // 15
+        ];
+        let budgets = Budgets {
+            max_relative_path_bytes: NonZeroU64::new(9),
+            ..Budgets::default()
+        };
+        let issues = evaluate(&assets, &budgets);
+        assert_eq!(
+            issues.iter().map(|i| i.path.as_str()).collect::<Vec<_>>(),
+            ["b/🙂.png", "한글/🙂.png"]
+        );
+        assert!(issues[0].message.contains("10 UTF-8 bytes"));
+        assert!(issues[1].message.contains("15 UTF-8 bytes"));
+        assert!(issues.iter().all(
+            |i| i.code == "ASSET_RELATIVE_PATH_BYTES_LARGE" && i.severity == Severity::Warning
+        ));
+        let unlimited = Budgets {
+            max_relative_path_bytes: NonZeroU64::new(u64::MAX),
+            ..budgets
+        };
+        assert!(evaluate(&assets, &unlimited).is_empty());
+        assert!(evaluate(&assets, &Budgets::default()).is_empty());
     }
 
     #[test]

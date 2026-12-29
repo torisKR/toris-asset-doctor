@@ -437,6 +437,37 @@ read image contents, flatten directories, rename files or rewrite references
 to check this convention. JSON schema and default reports remain unchanged.
 The HTML settings panel lists the enabled flag.
 
+## Optional UTF-8 relative asset key budget
+
+If a custom asset pack or loader serializes relative keys into a field with
+an explicit UTF-8 byte budget, set that project budget independently of
+image byte size:
+
+```sh
+toris-asset-doctor scan "My Game/Textures" --jpeg --webp --max-relative-path-bytes 96 --json
+```
+
+`--max-relative-path-bytes N` accepts one positive decimal u64
+(1–18446744073709551615). Every successfully inventoried selected relative
+path strictly over N UTF-8 bytes receives one
+`ASSET_RELATIVE_PATH_BYTES_LARGE` warning. The reported literal
+slash-separated path includes folders, separators, filename and extension.
+It excludes the supplied scan root, absolute OS path, terminator, and any
+extra display or JSON escaping. For example, `a/漢.png` is 9 UTF-8
+bytes, while `a/🙂.png` is 10; with a limit of 9, equality passes and
+the latter warns. Unicode spellings are not normalized.
+
+Use the byte budget that your project actually requires. This is not a
+character-count check, UTF-16 limit, operating system path-length limit,
+packaging overhead estimate or engine/platform requirement. It is
+independent of full-path case collisions and filename uniqueness. Only
+observed successful selected metadata records participate; invalid,
+skipped or unselected assets do not. An incomplete scan may warn on
+observed paths but still exits 2. The scanner does not follow path labels,
+rename assets or read extra contents when checking the convention.
+The optional HTML settings panel lists the limit and the JSON schema and
+default reports are unchanged.
+
 These are **review thresholds**, not engine limits, platform certification,
 decoded-pixel or GPU-memory estimates. JPEG dimensions are encoded, not
 EXIF-oriented. File bytes are metadata from disk, not installed size;
