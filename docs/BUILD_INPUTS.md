@@ -130,6 +130,12 @@ For basename-keyed build inputs, include the valueless
 (including extensions) in the completed selected inventory. The JSON status
 check reconciles the exact conflicting path set; partial scans suppress
 this rule. Full-relative-path case checks remain independent.
+For regular-grid sprite sheets, an options array can include
+`["--dimension-multiple", "16x8", "--max-grid-cells", "64"]`. The limit requires
+explicit cell dimensions, checks only aligned observed selected records
+and is a potential uniform-grid slot budget, not an animation frame count.
+The JSON report check reconciles the exact grid-budget finding path set.
+
 For a project-specific UTF-8 relative asset-key field, add
 `["--max-relative-path-bytes", "96"]` to the root options. This checks
 raw reported relative-key bytes including separators and extension, not

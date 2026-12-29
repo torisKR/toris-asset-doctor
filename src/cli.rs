@@ -31,6 +31,7 @@ Examples:
   toris-asset-doctor scan ./assets --max-edge-pixels 2048 --max-file-bytes 2097152
   toris-asset-doctor scan ./icons --min-edge-pixels 128
   toris-asset-doctor scan ./sprites --dimension-multiple 16x8
+  toris-asset-doctor scan ./sprites --dimension-multiple 16x8 --max-grid-cells 64 --json
   toris-asset-doctor scan ./backgrounds --aspect-ratio 16:9
   toris-asset-doctor scan ./tiles --exact-dimensions 64x32
   toris-asset-doctor scan ./textures --power-of-two
@@ -64,6 +65,7 @@ Options:
   --max-format-total-file-bytes F:N Review completed totals of selected F over N on-disk bytes (opt-in).
   --max-total-image-pixels N Review completed inventory totals over N encoded pixels (opt-in).
   --dimension-multiple WxH Review encoded dimensions not divisible by W and H (opt-in).
+  --max-grid-cells N Review aligned images with more than N potential uniform-grid slots.
   --aspect-ratio W:H Review encoded width:height ratios different from W:H (opt-in).
   --exact-dimensions WxH Review encoded sizes different from W by H (opt-in).
   --power-of-two      Review encoded sides that are not powers of two (opt-in).
@@ -80,6 +82,7 @@ Exit codes: 0 = complete, no findings; 1 = complete, findings present;
 Budget thresholds are positive decimal integers; edge values fit in u32,
 byte and pixel-count values fit in u64. Equality is allowed. See docs/BUDGETS.md.
 Dimension multiples use two positive decimal u32 values separated by lowercase x.
+--max-grid-cells requires --dimension-multiple WxH and a positive decimal u64.
 Exact dimensions use two positive decimal u32 values separated by lowercase x.
 Aspect ratios use two positive decimal u32 values separated by a colon.
 The minimum edge cannot exceed the effective maximum edge (default 4096).
@@ -127,7 +130,7 @@ enum Command {
         root: PathBuf,
         format: Format,
         limits: Limits,
-        budgets: Budgets,
+        budgets: Box<Budgets>,
         flags: ScanFlags,
     },
 }
@@ -260,6 +263,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
     let mut max_assets = None;
     let mut required_format = None;
     let mut dimension_multiple = None;
+    let mut max_grid_cells = None;
     let mut aspect_ratio = None;
     let mut exact_dimensions = None;
     let mut power_of_two = false;
@@ -419,6 +423,11 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
                     dimension_multiple = Some(dimension_multiple_value(args.next())?);
                     continue;
                 }
+                Some("--max-grid-cells") if max_grid_cells.is_none() => {
+                    max_grid_cells =
+                        NonZeroU64::new(budget_value(args.next(), "--max-grid-cells", u64::MAX)?);
+                    continue;
+                }
                 Some("--aspect-ratio") if aspect_ratio.is_none() => {
                     aspect_ratio = Some(aspect_ratio_value(args.next())?);
                     continue;
@@ -469,6 +478,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
                     | "--max-format-total-file-bytes"
                     | "--max-total-image-pixels"
                     | "--dimension-multiple"
+                    | "--max-grid-cells"
                     | "--aspect-ratio"
                     | "--exact-dimensions"
                     | "--power-of-two"
@@ -541,6 +551,11 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
             _ => (),
         }
     }
+    if max_grid_cells.is_some() && dimension_multiple.is_none() {
+        return Err(usage_error(
+            "--max-grid-cells requires --dimension-multiple WIDTHxHEIGHT.",
+        ));
+    }
     let defaults = Budgets::default();
     let max_edge_pixels = edge_budget.unwrap_or(defaults.max_edge_pixels);
     if let Some(minimum) = min_edge_budget {
@@ -554,7 +569,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
         root: root.unwrap_or_else(|| PathBuf::from(".")),
         format,
         limits,
-        budgets: Budgets {
+        budgets: Box::new(Budgets {
             max_edge_pixels,
             min_edge_pixels: min_edge_budget,
             max_file_bytes: file_budget.unwrap_or(defaults.max_file_bytes),
@@ -566,13 +581,14 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
             max_assets,
             required_format,
             dimension_multiple,
+            max_grid_cells,
             aspect_ratio,
             exact_dimensions,
             power_of_two,
             lowercase_paths,
             max_relative_path_bytes,
             require_unique_filenames,
-        },
+        }),
         flags,
     })
 }
@@ -997,7 +1013,7 @@ mod tests {
         assert_eq!(root, PathBuf::from("한글 assets"));
         assert_eq!(format, Format::Json);
         assert!(!flags.jpeg && !flags.require_assets);
-        assert_eq!(budgets, Budgets::default());
+        assert_eq!(*budgets, Budgets::default());
         assert_eq!(limits.max_depth, 1);
         assert_eq!(limits.max_entries, 20_000);
     }

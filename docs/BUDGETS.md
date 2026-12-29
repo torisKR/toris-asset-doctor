@@ -290,6 +290,37 @@ alignment requirement. This is a simple encoded-dimension divisibility
 check for a grid without margins/gutters, not proof of correct sprite
 positions, texture compression, engine import, animation or GPU support.
 
+## Optional uniform-grid capacity
+
+If a project's regular-grid tileset or sprite-sheet loader budgets a maximum
+number of slots per sheet, combine the existing cell dimensions with a
+positive decimal maximum:
+
+```sh
+toris-asset-doctor scan "My Game/Sprite Sheets" --dimension-multiple 16x8 --max-grid-cells 64 --json
+```
+
+`--max-grid-cells N` requires `--dimension-multiple WIDTHxHEIGHT` and accepts one
+positive decimal u64 (1–18446744073709551615), in either option order.
+For each successfully inventoried selected image aligned to both axes, the
+scanner computes the exact integer product
+`(encoded_width / cell_width) × (encoded_height / cell_height)`.
+A 128 × 64 sheet aligned to 16 × 8 cells has 8 × 8 = 64 potential slots and
+passes the example limit; a 144 × 64 sheet has 9 × 8 = 72 and receives
+one `ASSET_GRID_CELL_COUNT_LARGE` warning. Equality passes and a rectangular
+cell size is allowed.
+
+A misaligned image receives its existing alignment warning instead; the
+scanner does not round down, guess margins or invent a partial slot count.
+Only observed selected PNG, JPEG and static WebP metadata participates.
+On an incomplete scan, already observed aligned records can still warn,
+but the scan exits 2 and is not a complete-folder verdict.
+This is a project-specific uniform-grid **capacity**, not an actual number
+of sprites or animation frames. No pixel decoding, transparency checks,
+atlas parsing, gutter/margin detection or engine certification is performed.
+Other size, filename and format policies remain independent. The HTML
+settings panel shows the active limit, and the JSON schema is unchanged.
+
 ## Optional encoded aspect ratio
 
 For an icon folder that should be square or a background folder that
