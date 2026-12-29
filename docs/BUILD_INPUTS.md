@@ -510,6 +510,79 @@ roots were validated as reports but had no named requirement proof. Keep
 the original data provenance, engine imports and actual builds as separate
 checks; the verifier does not certify package contents or image integrity.
 
+## Draft named requirements from a reviewed baseline
+
+When an app's initial icons, background textures or sprite sheets are already
+organized, manually typing every relative label and encoded dimension into
+a named requirements manifest is error-prone. The optional
+[freeze_requirements.py](../examples/ci/freeze_requirements.py) helper drafts
+the existing named-verifier manifest directly from a **trusted clean,
+complete, nonempty** inventory. It selects every observed asset in that
+source, with its exact relative label, selected format and encoded width and
+height. It does not include source file bytes, hashes, or original root
+paths.
+
+For example, run these commands against a known-good asset collection.
+Keep reports and manifests outside the scanned project tree, and redirect
+only to fresh, disposable draft filenames (shell redirection can truncate a
+file even when a command fails):
+
+```sh
+toris-asset-doctor scan "My Game/Assets" --jpeg --webp --require-assets --json > ../baseline-inventory.json
+python3 examples/ci/freeze_requirements.py inventory ../baseline-inventory.json > ../required-assets-draft.json
+```
+
+Stop if either command returns nonzero. Inspect the draft before committing a
+reviewed requirement manifest: remove assets that are intentionally optional
+and set only the dimensions or formats the project genuinely requires. The
+draft is a proposed baseline, not evidence that these assets were visually
+reviewed or have correct contents. After making deliberate edits, the
+existing named verifier accepts the same schema:
+
+```sh
+python3 examples/ci/verify_inventory.py ../baseline-inventory.json ../required-assets-draft.json
+# On a later complete scan, use the reviewed saved manifest, not a fresh draft.
+python3 examples/ci/verify_inventory.py ../current-inventory.json ../required-assets-draft.json
+```
+
+For distinct app/game roots, first run the existing preflight runner with
+all JSON reports and ensure every indexed root has scanner exit 0. Then
+generate the corresponding project requirements manifest from that report
+directory:
+
+```sh
+python3 examples/ci/freeze_requirements.py preflight ../known-good-preflight > ../required-project-draft.json
+python3 examples/ci/verify_preflight.py ../known-good-preflight ../required-project-draft.json
+# On a later complete preflight, preserve the original reviewed manifest:
+python3 examples/ci/verify_preflight.py ../current-preflight ../required-project-draft.json
+```
+
+The draft includes every indexed root sorted by its exact ID, then every
+successful record sorted by its exact path. A root with no observed records
+is refused, rather than silently omitted. The existing verifier intentionally
+permits additional assets: this is not an exhaustive inventory allowlist.
+Changing content or file bytes without changing the required metadata will
+not fail the named checker. It still does not validate full image decoding,
+actual frames, packaged resources, or store/engine requirements. A green
+named check cannot replace the scanner's own gate.
+
+The helper uses Python 3's standard library; keep it beside
+`compare_inventory.py`, `compare_preflight.py`,
+`verify_inventory.py` and `verify_preflight.py`. It reads the single explicitly
+supplied report or the fixed index and canonical JSON report leaves of the
+supplied preflight directory; it never opens an asset or follows an original
+root/path label, scans a workspace, or writes an output file. It assumes
+trusted, quiescent local report files, not a sandbox for concurrent path
+replacement. Linked input leaves (and linked preflight directories) are
+refused. Sources must be complete and have no findings. The limits are 64
+indexed roots, 20,000 requirements total, 1 MiB for the preflight index,
+32 MiB for each report, 64 MiB total indexed report bytes, and 8 MiB for
+the resulting ASCII-escaped JSON (both modes). Over-limit or invalid input,
+including a status/index mismatch, returns **2** without draft output.
+Exit **0** writes the deterministic manifest to stdout. An OS output
+failure also returns 2 and may interrupt a write. The helper introduces no
+new verification schema or scanner setting.
+
 ## Reproduce a public two-root smoke test
 
 The [Toris Sprite Studio checkout](https://github.com/torisKR/toris-sprite-studio/tree/8c5b3d92f07f1329d7ca3a41794dee44cee644d4)
