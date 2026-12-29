@@ -179,11 +179,104 @@ wrapper result as invalid, not a successful scan; the individual reports may
 still be useful for debugging. Keep the whole report directory as a CI
 artifact if desired. No files are uploaded or assets modified by the script.
 
-Paths in each report are relative to that root. Collisions that arise only
-when combining roots are not detected, and these scans do not establish
-cross-root duplicate content. They do not prove which files the build will
+Paths in each report are relative to that root. The individual scans do not
+detect collisions that arise only when combining roots; use the optional
+[explicit same-namespace overlay check](#check-exact-relative-keys-across-overlay-roots)
+when your project expects shared relative asset keys. These scans do not
+establish cross-root duplicate content. They do not prove which files the build will
 package, verify pixel data, or test animations; keep your engine import,
 packaging and build validation as separate checks.
+
+## Check exact relative keys across overlay roots
+
+Some app and game builds use a shared asset-key namespace for common artwork
+and one or more platform-specific input roots. Each root might be clean on
+its own, but `ui/icon.png` observed in both roots has the same key if those
+paths are used without a root prefix. The optional
+[overlay verifier](../examples/ci/verify_overlay.py) checks exactly that
+project-declared convention from existing complete JSON preflight reports.
+
+For example, use a multi-root manifest like the following for your actual
+assets, saving reports outside the source directories:
+
+```json
+{
+  "schema_version": 1,
+  "roots": [
+    {"id": "Common", "root": "art/common", "options": ["--jpeg", "--webp"]},
+    {"id": "Android", "root": "art/android", "options": ["--jpeg", "--webp"]},
+    {"id": "iOS", "root": "art/ios", "options": ["--jpeg", "--webp"]}
+  ]
+}
+```
+
+After running the existing preflight command with this manifest and a fresh
+report directory, explicitly name the two or more roots that your project
+places in the **same** relative-key namespace. Use separate checks for
+different builds; do not combine intentionally independent roots:
+
+```sh
+python3 examples/ci/verify_overlay.py ../asset-project-reports --root Common --root Android
+python3 examples/ci/verify_overlay.py ../asset-project-reports --root Common --root iOS
+```
+
+For a reproducible smoke test using the included
+[all-JSON demo](../examples/ci/preflight-named-demo.json), from the source
+checkout:
+
+```sh
+cargo build --release --locked --offline
+python3 examples/ci/preflight_inputs.py --manifest examples/ci/preflight-named-demo.json --doctor target/release/toris-asset-doctor --reports-dir ../asset-overlay-demo-reports
+python3 examples/ci/verify_overlay.py ../asset-overlay-demo-reports --root tiles --root backgrounds
+```
+
+Run separately: the demo preflight exits **1** on the oversized background,
+while the overlay result exits **0** (three observed records, three distinct
+keys, no collisions). The result preserves `preflight_exit_code: 1`; the
+earlier scanner finding has not disappeared. On Windows use `python`
+and the native `target/release/toris-asset-doctor.exe`.
+
+The helper reports one collision group for each exact full relative path
+present in at least two selected roots, with the exact root IDs in sorted
+order. It reports the number of indexed/selected roots, selected records,
+distinct relative keys, collision groups and records in those groups, the
+selected formats and scanner status for each selected root, and the
+unselected IDs. A group of three roots is one collision group with three
+conflicting records, not three pairwise findings. The JSON result is
+versioned as `overlay_verification_schema_version: 1` and deterministic
+regardless of report/root order or selection order.
+
+Different parent folders, different literal filenames (including extensions)
+and different case or Unicode spelling are different keys. This is neither
+a basename uniqueness check nor a case-folding/normalization check.
+Only successfully inventoried records in each root's selected format scope
+participate; choosing different scopes is allowed and explicitly disclosed.
+Empty selected inventories contribute zero records. Any separate scanner
+empty-inventory or other findings must remain separate gates.
+
+- Exit **0**: no exact relative-key collisions among the specified observed
+  records.
+- Exit **1**: at least one exact relative-key collision group.
+- Exit **2**: invalid selection, input/index/report mismatch, incomplete or
+  non-JSON preflight, limit exceeded or output failure. Input refusals emit
+  no verification JSON.
+
+A collision is a review point, not proof of a packaging problem. The helper
+cannot establish the actual build's input merging, prefixes, case rules,
+overrides, engine behavior, image validity or duplicate contents. It cannot
+resolve the conflict for you. A successful result is not proof of unique
+packaged asset names.
+
+Use Python 3's standard library, with the existing comparison, verification
+and `freeze_requirements.py` helpers beside this script. It reads only the
+fixed index and canonical indexed JSON report leaves, validating every
+indexed root even if unselected. It does not scan assets, follow original
+root or path labels, or modify inputs; it emits JSON to stdout. Sources must
+be trusted, complete, quiescent local reports. Report and directory symbolic
+links/reparse points are refused. Limits are 64 indexed roots, 2–64 exact
+distinct selected root IDs, 20,000 observed selected records, 1 MiB index,
+32 MiB per report, 64 MiB total indexed report bytes and 8 MiB output. An OS
+output failure can interrupt a write; shell redirection is not atomic.
 
 ## Compare inventories before and after an asset change
 

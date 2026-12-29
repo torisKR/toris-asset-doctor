@@ -121,7 +121,7 @@ To require a specific selected format even if other images are present, use `--r
 
 If a project stores relative asset keys in a custom UTF-8 field with an explicit byte budget, use the optional [relative asset-key budget](docs/BUDGETS.md#optional-utf-8-relative-asset-key-budget), e.g. `--max-relative-path-bytes 96`. It counts the raw reported relative path, including separators and extension, not the supplied root or an OS path-length limit.
 
-For GitHub Actions and projects with multiple asset inputs, see the [build-input guide](docs/BUILD_INPUTS.md).
+For GitHub Actions and projects with multiple asset inputs, see the [build-input guide](docs/BUILD_INPUTS.md). For common and platform-specific inputs sharing one relative-key namespace, [check exact overlay key collisions](docs/BUILD_INPUTS.md#check-exact-relative-keys-across-overlay-roots) between explicitly selected roots in a complete JSON preflight.
 
 For a known-good clean inventory, [draft a named requirement manifest](docs/BUILD_INPUTS.md#draft-named-requirements-from-a-reviewed-baseline) instead of typing every asset label and encoded dimension. Review the draft before using the existing named verifiers to detect missing paths or changed required metadata in later scans.
 
