@@ -55,6 +55,8 @@ jobs:
         run: python tests/verify_overlay.py
       - name: Summarize actual complete and partial preflight reports without clearing gates
         run: python tests/summarize_preflight.py
+      - name: Check actual offline project overview HTML and default JSON parity
+        run: python tests/preflight_summary_html_contract.py
       - name: Exercise source-action wrapper and literal inputs
         if: runner.os == 'Linux'
         env:
