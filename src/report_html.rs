@@ -2,7 +2,10 @@
 //! Dynamic content is text only; no asset bytes, scripts, external resources,
 //! generated links to files, absolute root, timestamps or filesystem writes.
 use crate::model::{Asset, ImageFormat, Issue, Limits, ScanReport, Severity};
-use crate::policy::{observed_total_file_bytes, observed_total_image_pixels, Budgets};
+use crate::policy::{
+    observed_format_total_file_bytes, observed_total_file_bytes, observed_total_image_pixels,
+    Budgets, FormatFileBudget,
+};
 use std::collections::BTreeMap;
 use std::io::{self, Write};
 
@@ -506,6 +509,36 @@ fn total_file_bytes_summary(
     )
 }
 
+// Selected-format subtotal is distinct from the whole-inventory budget.
+fn format_total_file_bytes_summary(
+    out: &mut impl Write,
+    report: &ScanReport,
+    budget: FormatFileBudget,
+) -> io::Result<()> {
+    let total = observed_format_total_file_bytes(&report.assets, budget.format);
+    let maximum = budget.maximum.get();
+    let format = budget.format.label();
+    let (label, result) = if !report.complete {
+        (
+            "subtotal",
+            "Observed subset only — scan incomplete; no final selected-format budget result.",
+        )
+    } else if total > u128::from(maximum) {
+        ("total", "Above the configured maximum for this rule.")
+    } else if total == u128::from(maximum) {
+        (
+            "total",
+            "At the configured maximum (equality allowed for this rule).",
+        )
+    } else {
+        ("total", "Below the configured maximum for this rule.")
+    };
+    write!(
+        out,
+        r#"<p class="hint" id="format-total-file-bytes-summary"><strong>Observed {format} file-byte {label}:</strong> <code class="number observed-format-total-file-bytes">{total}</code> bytes. <strong>Configured {format} maximum:</strong> <code class="number configured-format-total-file-bytes">{maximum}</code> bytes. {result} Sum of file lengths for successfully inventoried paths of this format, not unique disk storage or installed size.</p>"#
+    )
+}
+
 // Presentation of the same exact typed sum used for the complete rule.
 fn total_image_pixels_summary(
     out: &mut impl Write,
@@ -574,6 +607,12 @@ fn configured_settings(
                 " The selected-format requirement also requires a completed scan."
             )?;
         }
+        if budgets.max_format_total_file_bytes.is_some() {
+            write!(
+                out,
+                " The selected-format file-byte finding also requires a completed scan."
+            )?;
+        }
         if budgets.max_total_image_pixels.is_some() {
             write!(
                 out,
@@ -597,6 +636,13 @@ fn configured_settings(
     }
     if let Some(value) = budgets.max_total_file_bytes {
         setting(out, "--max-total-file-bytes", value)?;
+    }
+    if let Some(value) = budgets.max_format_total_file_bytes {
+        setting(
+            out,
+            "--max-format-total-file-bytes",
+            format_args!("{}:{}", value.format.wire(), value.maximum),
+        )?;
     }
     if let Some(value) = budgets.max_total_image_pixels {
         setting(out, "--max-total-image-pixels", value)?;
@@ -643,6 +689,9 @@ fn configured_settings(
     write!(out, "</tbody></table>")?;
     if let Some(maximum) = budgets.max_total_file_bytes {
         total_file_bytes_summary(out, report, maximum)?;
+    }
+    if let Some(budget) = budgets.max_format_total_file_bytes {
+        format_total_file_bytes_summary(out, report, budget)?;
     }
     if let Some(maximum) = budgets.max_total_image_pixels {
         total_image_pixels_summary(out, report, maximum)?;

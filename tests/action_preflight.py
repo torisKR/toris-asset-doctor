@@ -340,6 +340,71 @@ def run_required_format_wrapper_cases():
         print(f"{len(cases)} extra selected-format wrapper cases passed; exact CLI reports and statuses.")
 
 
+def run_format_total_bytes_wrapper_cases():
+    with tempfile.TemporaryDirectory(prefix="asset-workflow-format-bytes-") as name:
+        sandbox = Path(name)
+        workspace, temp = sandbox / "Caller project", sandbox / "Runner temp"
+        workspace.mkdir()
+        temp.mkdir()
+        literal = "-Assets $(literal)"
+        shutil.copytree(SOURCE / "examples/demo/clean", workspace / literal)
+        mixed = workspace / "mixed"
+        mixed.mkdir()
+        partial = workspace / "partial"
+        (partial / "z-child").mkdir(parents=True)
+        fixtures = SOURCE / "tests/fixtures"
+        gem = SOURCE / "examples/demo/clean/gem.png"
+        jpeg = fixtures / "jpeg/orientation-6.jpg"
+        webp = fixtures / "webp/aligned.webp"
+        for target, payload in (("mixed/tile.png", gem), ("mixed/photo.jpg", jpeg),
+                                ("mixed/sheet.webp", webp), ("partial/a.png", gem),
+                                ("partial/z-child/late.jpg", jpeg)):
+            shutil.copyfile(payload, workspace / target)
+        before = snapshot(workspace)
+        flag = "--max-format-total-file-bytes"
+        code = "ASSET_FORMAT_TOTAL_FILE_BYTES_LARGE"
+        cases = [
+            (literal, "json", ["--jpeg", "--webp", flag, "png:1"], 1, [code]),
+            ("mixed", "json", [flag, f"jpeg:{jpeg.stat().st_size}", "--jpeg"], 0, []),
+            ("mixed", "json", ["--webp", flag, f"webp:{webp.stat().st_size - 1}"], 1, [code]),
+            ("mixed", "summary", ["--jpeg", "--webp", flag, f"png:{gem.stat().st_size}"], 0, None),
+            ("mixed", "html", ["--jpeg", "--max-total-file-bytes", "1", flag, f"jpeg:{jpeg.stat().st_size}"], 1, None),
+            (literal, "json", ["--webp", flag, "webp:1", "--require-format", "webp"], 1, ["ASSET_REQUIRED_FORMAT_MISSING"]),
+            ("partial", "json", ["--jpeg", "--max-entries", "2", flag, "png:1"], 2, ["SCAN_ENTRY_LIMIT"]),
+            (literal, "json", [flag, "jpeg:1"], 2, None),
+            (literal, "json", [flag, "png:0"], 2, None),
+            (literal, "json", [flag, "png:1", flag, "png:2"], 2, None),
+        ]
+        for i, (root, fmt, options, expected, codes) in enumerate(cases):
+            output = sandbox / f"format-byte-output-{i}"
+            env = dict(os.environ, GITHUB_OUTPUT=str(output), GITHUB_WORKSPACE=str(workspace),
+                       RUNNER_TEMP=str(temp), ASSET_DOCTOR_ACTION_PATH=str(ACTION),
+                       CARGO_BUILD_TARGET="inapplicable-app-target", ASSET_DOCTOR_ROOT=root,
+                       ASSET_DOCTOR_FORMAT=fmt, ASSET_DOCTOR_REQUIRE="true",
+                       ASSET_DOCTOR_OPTIONS="\n".join(options))
+            if os.name == "nt":
+                env["RUNNER_OS"] = "Windows"
+            proc = subprocess.run(["bash", str(ACTION / "preflight.sh")], cwd=workspace, env=env,
+                                  capture_output=True, check=False)
+            actual = direct(workspace, root, fmt, True, options)
+            assert proc.returncode == 0 and actual.returncode == expected, (i, proc.stderr, actual.stderr)
+            outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+            assert outputs["exit-code"] == str(expected)
+            if not actual.stdout:
+                assert expected == 2 and actual.stderr and "report-path" not in outputs and not proc.stdout
+            else:
+                report = Path(outputs["report-path"])
+                assert report.is_absolute() and report.resolve().is_relative_to(temp.resolve())
+                assert report.read_bytes() == actual.stdout
+                assert proc.stdout == (actual.stdout if fmt == "summary" else b"")
+                if codes is not None:
+                    payload = json.loads(actual.stdout)
+                    assert payload["complete"] == (expected != 2)
+                    assert [issue["code"] for issue in payload["issues"]] == codes
+            assert snapshot(workspace) == before
+        print(f"{len(cases)} selected-format byte-budget wrapper cases passed; exact CLI reports and statuses.")
+
+
 def verify_hosted():
     # These values are supplied by the actual composite steps in ci.yml.
     # `outcome` (not `conclusion`) proves expected nonzero gates failed.
@@ -350,6 +415,7 @@ def verify_hosted():
          ["--max-edge-pixels", "8192", "--power-of-two"], 1),
         ("INCOMPLETE", HOSTED_ROOT, "json", True, ["--max-entries", "1"], 2),
         ("REQUIRED_FORMAT", HOSTED_ROOT, "json", True, ["--webp", "--require-format", "webp"], 1),
+        ("FORMAT_BYTES", HOSTED_ROOT, "json", True, ["--jpeg", "--webp", "--max-format-total-file-bytes", "png:1"], 1),
     ]
     for name, root, fmt, required, options, status in cases:
         assert os.environ[f"ACTION_{name}_OUTCOME"] == ("success" if status == 0 else "failure"), name
@@ -367,6 +433,12 @@ def verify_hosted():
                 assert [issue["code"] for issue in report["issues"]] == ["ASSET_REQUIRED_FORMAT_MISSING"]
                 assert report["selected_formats"] == ["png", "webp"]
                 assert len(report["assets"]) == 2
+            if name == "FORMAT_BYTES":
+                assert report["selected_formats"] == ["png", "jpeg", "webp"]
+                assert len(report["assets"]) == 2
+                assert [issue["code"] for issue in report["issues"]] == ["ASSET_FORMAT_TOTAL_FILE_BYTES_LARGE"]
+                total = sum(a["bytes"] for a in report["assets"] if a["format"] == "png")
+                assert total > 1 and f"total {total} bytes on disk" in report["issues"][0]["message"]
     assert snapshot(SOURCE / HOSTED_ROOT) == snapshot(SOURCE / "examples/demo/clean")
     print(f"{len(cases)} actual hosted composite actions matched the release CLI exactly.")
 
@@ -381,5 +453,6 @@ if __name__ == "__main__":
         run_max_assets_wrapper_cases()
         run_lowercase_paths_wrapper_cases()
         run_required_format_wrapper_cases()
+        run_format_total_bytes_wrapper_cases()
     else:
         sys.exit("Usage: python tests/action_preflight.py [--prepare-hosted|--verify-hosted]")

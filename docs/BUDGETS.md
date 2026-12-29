@@ -198,6 +198,39 @@ does not receive an aggregate finding, even if its observed subset
 already exceeds the budget. Use `--require-assets` separately if a
 completed empty inventory should also be a finding.
 
+## Optional selected-format file-byte budget
+
+When an app's compressed background photos or game texture sheets share a root
+with other art, cap one selected format without budgeting all the others:
+
+```sh
+toris-asset-doctor scan "My Game/Assets" --jpeg --webp --max-format-total-file-bytes webp:10485760 --json
+```
+
+`--max-format-total-file-bytes FORMAT:N` takes one lowercase `png`, `jpeg` or
+`webp`, a colon, and a positive ASCII decimal u64 byte limit (1 through
+18446744073709551615). Leading zeroes are accepted. Repeating this option is
+invalid, even for another format. PNG is always selected; JPEG and WebP must
+be explicitly selected with `--jpeg` or `--webp`, in either argument order.
+The budget never enables a format. A completed inventory whose exact sum of
+successful metadata file lengths for that format exceeds N adds one
+`ASSET_FORMAT_TOTAL_FILE_BYTES_LARGE` root warning (empty JSON path).
+The calculation widens the total beyond u64 when needed.
+
+Equality passes. A selected format with zero successful records totals zero
+and passes this rule; use `--require-format` if presence also matters. The
+whole-inventory `--max-total-file-bytes` and per-image byte threshold remain
+independent. Copies and separate hard-link paths count once per inventoried
+path; invalid or unsupported headers, excluded/pruned files, and nonmatching
+formats do not contribute. This is not a measure of unique disk storage,
+app package size, decoded image memory, installed size or GPU memory.
+
+Incomplete scans remain exit 2 without a selected-format aggregate warning,
+even if the observed subset already exceeds N. The optional HTML settings
+panel shows the selected format and normalized limit, and its exact observed
+total or incomplete subtotal with no final budget result. Defaults and JSON
+schema are unchanged.
+
 ## Optional complete-inventory encoded pixel budget
 
 Individually acceptable images can collectively exceed a project's

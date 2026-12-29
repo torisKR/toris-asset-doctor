@@ -2,7 +2,7 @@
 //! These budgets are not device limits and do not predict importer support.
 
 use crate::model::{Asset, ImageFormat, Issue, ScanReport};
-use std::num::NonZeroU32;
+use std::num::{NonZeroU32, NonZeroU64};
 
 const EDGE_BUDGET_PX: u32 = 4096;
 const FILE_BUDGET_BYTES: u64 = 8 * 1024 * 1024;
@@ -37,6 +37,13 @@ pub struct ExactDimensions {
     pub height: NonZeroU32,
 }
 
+/// One selected-format reported file-byte budget; never selects the format.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FormatFileBudget {
+    pub format: ImageFormat,
+    pub maximum: NonZeroU64,
+}
+
 /// Project-specific advisory thresholds, dimension alignment, ratio and size,
 /// separate from the scan traversal caps. Pixel area is opt-in and always
 /// describes encoded dimensions, not memory.
@@ -47,6 +54,7 @@ pub struct Budgets {
     pub max_file_bytes: u64,
     pub max_image_pixels: Option<u64>,
     pub max_total_file_bytes: Option<u64>,
+    pub max_format_total_file_bytes: Option<FormatFileBudget>,
     pub max_total_image_pixels: Option<u64>,
     pub min_assets: Option<usize>,
     pub max_assets: Option<usize>,
@@ -66,6 +74,7 @@ impl Default for Budgets {
             max_file_bytes: FILE_BUDGET_BYTES,
             max_image_pixels: None,
             max_total_file_bytes: None,
+            max_format_total_file_bytes: None,
             max_total_image_pixels: None,
             min_assets: None,
             max_assets: None,
@@ -105,6 +114,36 @@ pub fn evaluate_total_file_bytes(report: &ScanReport, budgets: &Budgets) -> Opti
         "ASSET_TOTAL_FILE_BYTES_LARGE",
         "",
         format!("Inventoried {scope} file sizes total {total} bytes on disk, above the project budget of {maximum} bytes. Review the selected assets; this is not installed size."),
+    ))
+}
+
+/// Sum file lengths only for successfully inventoried paths of one selected
+/// format. An incomplete report provides an observed subtotal, not a verdict.
+pub(crate) fn observed_format_total_file_bytes(assets: &[Asset], format: ImageFormat) -> u128 {
+    assets
+        .iter()
+        .filter(|asset| asset.format == format)
+        .fold(0_u128, |sum, asset| {
+            sum.checked_add(u128::from(asset.bytes))
+                .expect("bounded metadata inventory fits in u128")
+        })
+}
+
+pub fn evaluate_format_total_file_bytes(report: &ScanReport, budgets: &Budgets) -> Option<Issue> {
+    let budget = budgets.max_format_total_file_bytes?;
+    if !report.complete || !report.selected_formats().contains(&budget.format) {
+        return None;
+    }
+    let total = observed_format_total_file_bytes(&report.assets, budget.format);
+    let maximum = budget.maximum.get();
+    if total <= u128::from(maximum) {
+        return None;
+    }
+    let label = budget.format.label();
+    Some(Issue::warning(
+        "ASSET_FORMAT_TOTAL_FILE_BYTES_LARGE",
+        "",
+        format!("Inventoried {label} file sizes total {total} bytes on disk, above the selected-format project budget of {maximum} bytes. Review the selected assets; this is not installed size."),
     ))
 }
 
@@ -659,6 +698,71 @@ mod tests {
             ..Budgets::default()
         };
         assert!(evaluate_required_format(&ScanReport::default(), &budgets).is_none());
+    }
+
+    #[test]
+    fn selected_format_total_uses_widened_bytes_and_only_completed_selected_reports() {
+        for format in [ImageFormat::Png, ImageFormat::Jpeg, ImageFormat::Webp] {
+            let budgets = Budgets {
+                max_format_total_file_bytes: Some(FormatFileBudget {
+                    format,
+                    maximum: NonZeroU64::new(u64::MAX).unwrap(),
+                }),
+                ..Budgets::default()
+            };
+            let mut report = ScanReport {
+                include_jpeg: true,
+                include_webp: true,
+                ..ScanReport::default()
+            };
+            let mut other = asset("other", 1, 1, u64::MAX);
+            other.format = if format == ImageFormat::Png {
+                ImageFormat::Jpeg
+            } else {
+                ImageFormat::Png
+            };
+            report.assets.push(other);
+            assert_eq!(observed_format_total_file_bytes(&report.assets, format), 0);
+            assert!(evaluate_format_total_file_bytes(&report, &budgets).is_none());
+
+            let mut selected = asset("selected-a", 1, 1, u64::MAX);
+            selected.format = format;
+            report.assets.push(selected.clone());
+            assert_eq!(
+                observed_format_total_file_bytes(&report.assets, format),
+                u128::from(u64::MAX)
+            );
+            assert!(evaluate_format_total_file_bytes(&report, &budgets).is_none());
+            selected.path = "selected-b".into();
+            report.assets.push(selected);
+            let total = 2 * u128::from(u64::MAX);
+            assert_eq!(
+                observed_format_total_file_bytes(&report.assets, format),
+                total
+            );
+            let issue = evaluate_format_total_file_bytes(&report, &budgets).unwrap();
+            assert_eq!(
+                (issue.severity, issue.code, issue.path.as_str()),
+                (Severity::Warning, "ASSET_FORMAT_TOTAL_FILE_BYTES_LARGE", "")
+            );
+            assert!(issue.message.contains(&format!(
+                "{} file sizes total {total} bytes",
+                format.label()
+            )));
+            assert!(evaluate_format_total_file_bytes(&report, &Budgets::default()).is_none());
+            report.complete = false;
+            assert!(evaluate_format_total_file_bytes(&report, &budgets).is_none());
+            assert_eq!(
+                observed_format_total_file_bytes(&report.assets, format),
+                total
+            );
+            if format != ImageFormat::Png {
+                report.complete = true;
+                report.include_jpeg = false;
+                report.include_webp = false;
+                assert!(evaluate_format_total_file_bytes(&report, &budgets).is_none());
+            }
+        }
     }
 
     #[test]

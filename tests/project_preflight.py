@@ -145,6 +145,23 @@ def actual_cases(base):
     format_naming_missing = job("format-naming-missing", naming_partial, options=("--jpeg", "--lowercase-paths", "--require-format", "jpeg"))
     format_naming_present = job("format-naming-present", naming, options=("--webp", "--lowercase-paths", "--require-format", "webp"))
     format_naming_partial = job("format-naming-partial", naming_partial, options=("--jpeg", "--lowercase-paths", "--require-format", "jpeg", "--max-entries", "2"))
+    budget = "--max-format-total-file-bytes"
+    png_length = (mixed / "sprite.png").stat().st_size
+    jpeg_length = (mixed / "photo.jpg").stat().st_size
+    webp_length = (mixed / "atlas.webp").stat().st_size
+    byte_png = job("byte-png", mixed, options=(budget, f"png:{png_length}"))
+    byte_jpeg = job("byte-jpeg", mixed, options=(budget, f"jpeg:{jpeg_length}", "--jpeg"))
+    byte_webp = job("byte-webp", mixed, options=("--webp", budget, f"webp:{webp_length - 1}"))
+    byte_all = job("byte-all", mixed, options=("--webp", "--jpeg", budget, f"webp:{webp_length}"))
+    byte_zero = job("byte-zero", literal, options=("--webp", budget, "webp:1"))
+    byte_empty = job("byte-empty", "optional empty", required=False, options=(budget, "png:0001"))
+    byte_partial = job("byte-partial", partial_root, options=(budget, "png:1", "--max-entries", "3"))
+    byte_summary = job("byte-summary", mixed, "summary", options=("--jpeg", budget, "jpeg:1"))
+    byte_html = job("byte-html", mixed, "html", options=("--webp", budget, "webp:1"))
+    byte_global = job("byte-global", mixed, options=("--jpeg", budget, f"png:{png_length}", "--max-total-file-bytes", "1"))
+    byte_both = job("byte-both", mixed, options=("--jpeg", budget, "png:1", "--max-total-file-bytes", "1"))
+    byte_unselected = job("byte-unselected", mixed, options=(budget, "webp:1"))
+    byte_overflow = job("byte-overflow", literal, options=(budget, "png:18446744073709551616"))
     cases = [
         ([clean, photo, mixed_json, empty], [0, 0, 0, 0]),
         ([warning, required_empty, clean, photo], [1, 1, 0, 0]),
@@ -163,6 +180,8 @@ def actual_cases(base):
         ([format_missing, format_summary, format_html, format_empty, format_both], [1, 1, 1, 1, 1]),
         ([format_partial, format_unselected, required_png], [2, 2, 0]),
         ([format_naming_missing, format_naming_present, format_naming_partial], [1, 1, 2]),
+        ([byte_png, byte_jpeg, byte_webp, byte_all, byte_zero, byte_empty], [0, 0, 1, 0, 0, 0]),
+        ([byte_partial, byte_summary, byte_html, byte_global, byte_both, byte_unselected, byte_overflow, clean], [2, 1, 1, 1, 1, 2, 2, 0]),
     ]
     roots = 0
     for i, (jobs, codes) in enumerate(cases):
@@ -221,6 +240,19 @@ def actual_cases(base):
                 report = json.loads(path.read_text(encoding="utf-8"))
                 assert sorted(issue["code"] for issue in report["issues"]) == sorted(codes)
                 assert report["complete"] == (name != "format-naming-partial")
+        for name, codes in (
+            ("byte-webp", ["ASSET_FORMAT_TOTAL_FILE_BYTES_LARGE"]),
+            ("byte-global", ["ASSET_TOTAL_FILE_BYTES_LARGE"]),
+            ("byte-both", ["ASSET_FORMAT_TOTAL_FILE_BYTES_LARGE", "ASSET_TOTAL_FILE_BYTES_LARGE"]),
+            ("byte-partial", ["SCAN_ENTRY_LIMIT"]),
+            ("byte-zero", []),
+        ):
+            path = result_dir / f"root-{name}.json"
+            if path.exists():
+                report = json.loads(path.read_text(encoding="utf-8"))
+                assert [issue["code"] for issue in report["issues"]] == codes
+                if name == "byte-partial":
+                    assert report["complete"] is False and len(report["assets"]) == 2
         assert snapshot(workspace) == before
         roots += len(jobs)
     sample = SOURCE / "examples/ci/preflight-demo.json"
@@ -271,6 +303,16 @@ def refusals(base, workspace, literal, clean, before):
         {"schema_version": 1, "roots": [dict(clean, options=["--require-format", "png,webp"])]},
         {"schema_version": 1, "roots": [dict(clean, options=["--require-format", "png", "--require-format", "png"])]},
         {"schema_version": 1, "roots": [dict(clean, options=["--require-format", "--jpeg"])]},
+        *[{"schema_version": 1, "roots": [dict(clean, options=options)]} for options in (
+            ["--max-format-total-file-bytes"],
+            ["--max-format-total-file-bytes", "jpg:1"],
+            ["--max-format-total-file-bytes", "PNG:1"],
+            ["--max-format-total-file-bytes", "png:0"],
+            ["--max-format-total-file-bytes", "png:1:2"],
+            ["--max-format-total-file-bytes", "png:+1"],
+            ["--max-format-total-file-bytes", "png:１"],
+            ["--max-format-total-file-bytes", "png:1", "--max-format-total-file-bytes", "jpeg:2"],
+        )],
     ]
     for i, value in enumerate(cases):
         manifest.write_text(json.dumps(value), encoding="utf-8")
@@ -343,6 +385,22 @@ elif root == "wrong-format-placeholder":
     print('{"schema_version":3,"complete":true,"assets":[{"format":"jpeg"}],"issues":[]}')
 elif root == "unselected-format":
     print('{"schema_version":1,"complete":true,"assets":[{"path":"a.png","width":2,"height":3,"bytes":64}],"issues":[]}')
+elif root == "format-byte-missed":
+    print('{"schema_version":1,"complete":true,"assets":[{"path":"a.png","width":2,"height":3,"bytes":64}],"issues":[]}')
+elif root == "format-byte-other-finding":
+    print('{"schema_version":1,"complete":true,"assets":[{"path":"a.png","width":2,"height":3,"bytes":64}],"issues":[{"severity":"warning","code":"PNG_DIMENSION_SMALL","path":"a.png","message":"other"}]}')
+    sys.exit(1)
+elif root == "format-byte-partial-false":
+    print('{"schema_version":1,"complete":false,"assets":[{"path":"a.png","width":2,"height":3,"bytes":64}],"issues":[{"severity":"warning","code":"ASSET_FORMAT_TOTAL_FILE_BYTES_LARGE","path":"","message":"not complete"}]}')
+    sys.exit(2)
+elif root == "format-byte-placeholder":
+    print('{"schema_version":3,"complete":true,"assets":[{"format":"jpeg"}],"issues":[]}')
+elif root == "format-byte-unselected":
+    print('{"schema_version":1,"complete":true,"assets":[{"path":"a.png","width":2,"height":3,"bytes":64}],"issues":[]}')
+elif root == "format-byte-scope":
+    print('{"schema_version":4,"selected_formats":["png","jpeg","webp"],"complete":true,"assets":[{"format":"png","path":"a.png","width":2,"height":3,"bytes":64}],"issues":[]}')
+elif root == "format-byte-duplicate":
+    print('{"schema_version":1,"complete":true,"assets":[{"path":"a.png","width":2,"height":3,"bytes":64},{"path":"a.png","width":2,"height":3,"bytes":64}],"issues":[]}')
 elif root == "unexpected":
     print('{"schema_version":1,"complete":true,"assets":[],"issues":[]}')
     sys.exit(7)
@@ -355,16 +413,23 @@ elif root == "unexpected":
             job("fake-format", "missing-format", options=("--webp", "--require-format", "webp")),
             job("fake-empty-png", "empty-png", required=False, options=("--require-format", "png")),
             job("fake-placeholder", "wrong-format-placeholder", options=("--jpeg", "--require-format", "jpeg")),
-            job("fake-unselected", "unselected-format", options=("--require-format", "jpeg"))]
+            job("fake-unselected", "unselected-format", options=("--require-format", "jpeg")),
+            job("fake-byte-missed", "format-byte-missed", options=("--max-format-total-file-bytes", "png:1")),
+            job("fake-byte-other", "format-byte-other-finding", options=("--max-format-total-file-bytes", "png:1")),
+            job("fake-byte-false", "format-byte-partial-false", options=("--max-format-total-file-bytes", "png:1")),
+            job("fake-byte-placeholder", "format-byte-placeholder", options=("--jpeg", "--max-format-total-file-bytes", "jpeg:1")),
+            job("fake-byte-unselected", "format-byte-unselected", options=("--max-format-total-file-bytes", "jpeg:1")),
+            job("fake-byte-scope", "format-byte-scope", options=("--webp", "--max-format-total-file-bytes", "webp:1")),
+            job("fake-byte-duplicate", "format-byte-duplicate", options=("--max-format-total-file-bytes", "png:128"))]
     manifest = base / "failure-controls.json"
     write_manifest(manifest, jobs)
     reports = base / "failure-controls"
     proc = run(workspace, manifest, reports, doctor=sys.executable)
     assert proc.returncode == 2, (proc.stdout, proc.stderr)
     results = json.loads((reports / "results.json").read_text(encoding="utf-8"))["roots"]
-    assert [row["exit_code"] for row in results] == [2, 2, 2, 2, 2, 2, 2] + [2] * 4
-    assert [row["scanner_exit_code"] for row in results] == [0, 0, 0, 0, 7, 0, 0] + [0] * 4
-    assert [row["json_matches_status"] for row in results] == [False, False, False, False, None, None, False] + [False] * 4
+    assert [row["exit_code"] for row in results] == [2, 2, 2, 2, 2, 2, 2] + [2] * 4 + [2] * 7
+    assert [row["scanner_exit_code"] for row in results] == [0, 0, 0, 0, 7, 0, 0] + [0] * 4 + [0, 1, 2, 0, 0, 0, 0]
+    assert [row["json_matches_status"] for row in results] == [False, False, False, False, None, None, False] + [False] * 4 + [False] * 7
     assert (reports / "root-fake-invalid.json").read_text(encoding="utf-8").strip() == "not json"
     assert (reports / "root-fake-empty.txt").stat().st_size == 0
     return len(jobs)
