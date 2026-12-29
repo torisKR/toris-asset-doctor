@@ -64,6 +64,7 @@ pub struct Budgets {
     pub exact_dimensions: Option<ExactDimensions>,
     pub power_of_two: bool,
     pub lowercase_paths: bool,
+    pub require_unique_filenames: bool,
 }
 
 impl Default for Budgets {
@@ -84,6 +85,7 @@ impl Default for Budgets {
             exact_dimensions: None,
             power_of_two: false,
             lowercase_paths: false,
+            require_unique_filenames: false,
         }
     }
 }
@@ -225,6 +227,43 @@ pub fn evaluate_required_format(report: &ScanReport, budgets: &Budgets) -> Optio
         "",
         format!("No {label} metadata records were read successfully in the completed {scope} inventory; the project requires at least one. Check the asset folder and review any header or path findings."),
     ))
+}
+
+/// Check basename-keyed asset pipelines only when the selected inventory is
+/// complete. The literal final component includes its extension and is
+/// compared case-sensitively; no filesystem path, content or normalization.
+pub fn evaluate_unique_filenames(report: &ScanReport, budgets: &Budgets) -> Vec<Issue> {
+    if !budgets.require_unique_filenames || !report.complete {
+        return Vec::new();
+    }
+    let mut names: Vec<_> = report
+        .assets
+        .iter()
+        .filter(|asset| report.selected_formats().contains(&asset.format))
+        .filter_map(|asset| {
+            let path = asset.path.as_str();
+            let name = path.rsplit('/').next()?;
+            (!name.is_empty()).then_some((name, path))
+        })
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    let mut issues = Vec::new();
+    for group in names.chunk_by(|left, right| left.0 == right.0) {
+        if group.len() > 1 {
+            // Do not list every peer for every path: even a large group
+            // produces one short finding per distinct conflicting record.
+            let message = format!(
+                "Exact filename is shared by {} successfully inventoried paths. If your project keys assets by filename, use unique filenames or hierarchical identifiers.",
+                group.len()
+            );
+            for &(_, path) in group {
+                issues.push(Issue::warning("ASSET_FILENAME_COLLISION", path, &message));
+            }
+        }
+    }
+    issues.sort_unstable_by(|left, right| left.path.cmp(&right.path));
+    issues
 }
 
 /// Return warnings in path, code, then message order, independent of traversal order.
@@ -440,6 +479,92 @@ mod tests {
             height,
             bytes,
         }
+    }
+
+    #[test]
+    fn unique_filenames_are_exact_selected_complete_and_deterministic() {
+        let budgets = Budgets {
+            require_unique_filenames: true,
+            ..Budgets::default()
+        };
+        let mut report = ScanReport {
+            include_jpeg: true,
+            assets: vec![
+                asset("ui/icon.png", 16, 16, 64),
+                asset("icon.png", 16, 16, 64),
+                asset("items/icon.png", 16, 16, 64),
+                asset("Items/Icon.png", 16, 16, 64),
+                asset("items/icon.png", 16, 16, 64),
+                asset("raw/é.png", 16, 16, 64),
+                asset("other/e\u{301}.png", 16, 16, 64),
+                Asset {
+                    format: ImageFormat::Jpeg,
+                    ..asset("a/photo.jpg", 16, 16, 64)
+                },
+                Asset {
+                    format: ImageFormat::Jpeg,
+                    ..asset("b/photo.jpg", 16, 16, 64)
+                },
+                Asset {
+                    format: ImageFormat::Webp,
+                    ..asset("b/atlas.webp", 16, 16, 64)
+                },
+                Asset {
+                    format: ImageFormat::Webp,
+                    ..asset("a/atlas.webp", 16, 16, 64)
+                },
+            ],
+            ..ScanReport::default()
+        };
+        let first = evaluate_unique_filenames(&report, &budgets);
+        assert_eq!(
+            first.iter().map(|i| i.path.as_str()).collect::<Vec<_>>(),
+            [
+                "a/photo.jpg",
+                "b/photo.jpg",
+                "icon.png",
+                "items/icon.png",
+                "ui/icon.png"
+            ]
+        );
+        assert!(first
+            .iter()
+            .all(|i| i.code == "ASSET_FILENAME_COLLISION" && i.severity == Severity::Warning));
+        assert!(first[0]
+            .message
+            .contains("2 successfully inventoried paths"));
+        assert!(first[2]
+            .message
+            .contains("3 successfully inventoried paths"));
+        report.assets.reverse();
+        assert_eq!(evaluate_unique_filenames(&report, &budgets), first);
+        assert!(evaluate_unique_filenames(&report, &Budgets::default()).is_empty());
+        report.include_webp = true;
+        assert_eq!(evaluate_unique_filenames(&report, &budgets).len(), 7);
+        report.complete = false;
+        assert!(evaluate_unique_filenames(&report, &budgets).is_empty());
+        assert!(evaluate_unique_filenames(&ScanReport::default(), &budgets).is_empty());
+    }
+
+    #[test]
+    fn unique_filename_group_is_linear_at_inventory_cap() {
+        let report = ScanReport {
+            assets: (0..crate::model::MAX_ENTRIES)
+                .map(|n| asset(&format!("folder-{n:05}/hero.png"), 16, 16, 64))
+                .collect(),
+            ..ScanReport::default()
+        };
+        let budgets = Budgets {
+            require_unique_filenames: true,
+            ..Budgets::default()
+        };
+        let issues = evaluate_unique_filenames(&report, &budgets);
+        assert_eq!(issues.len(), crate::model::MAX_ENTRIES);
+        assert_eq!(issues[0].path, "folder-00000/hero.png");
+        assert_eq!(issues.last().unwrap().path, "folder-19999/hero.png");
+        assert!(issues.iter().all(|i| i.message == issues[0].message
+            && i.message.contains("20000 successfully inventoried paths")
+            && i.message.len() < 200));
     }
 
     #[test]

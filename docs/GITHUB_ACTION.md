@@ -134,6 +134,12 @@ counts by code, or `json` for per-file data. Set `report-format` directly rather
 than adding `--totals` to `scan-options`. The multi-root project manifest's
 report formats remain unchanged.
 
+For a basename-keyed asset pipeline, add `--require-unique-filenames` as a
+valueless line in `scan-options`. Completed selected inventories report an
+exact case-sensitive filename conflict (extension included) per path; this
+is independent of full-path case collision checks. See the
+[filename uniqueness guide](BUDGETS.md#optional-exact-filename-uniqueness).
+
 The action exposes two step outputs:
 
 - `exit-code`: `0` (complete, no findings), `1` (complete with findings), or

@@ -619,6 +619,12 @@ fn configured_settings(
                 " The total encoded-pixel finding also requires a completed scan."
             )?;
         }
+        if budgets.require_unique_filenames {
+            write!(
+                out,
+                " The exact filename collision check also requires a completed scan."
+            )?;
+        }
     }
     writeln!(
         out,
@@ -673,6 +679,9 @@ fn configured_settings(
     }
     if budgets.lowercase_paths {
         setting(out, "--lowercase-paths", "Enabled")?;
+    }
+    if budgets.require_unique_filenames {
+        setting(out, "--require-unique-filenames", "Enabled")?;
     }
     if let Some(value) = budgets.min_assets {
         setting(out, "--min-assets", value)?;

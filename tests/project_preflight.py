@@ -435,13 +435,98 @@ elif root == "unexpected":
     return len(jobs)
 
 
+def filename_policy_cases(base):
+    workspace = base / "flat-export project"
+    workspace.mkdir()
+    mixed = workspace / "-Art $(literal)"
+    for folder in ("a", "b", "z/deep"):
+        (mixed / folder).mkdir(parents=True)
+    for folder in ("a", "b"):
+        for name, fixture in (
+            ("tile.png", SOURCE / "examples/demo/clean/gem.png"),
+            ("photo.jpg", SOURCE / "tests/fixtures/jpeg/orientation-6.jpg"),
+            ("atlas.webp", SOURCE / "tests/fixtures/webp/aligned.webp"),
+        ):
+            shutil.copyfile(fixture, mixed / folder / name)
+    shutil.copyfile(SOURCE / "examples/demo/clean/gem.png", mixed / "z/deep/late.png")
+    (workspace / "empty").mkdir()
+    before = snapshot(workspace)
+    flag = "--require-unique-filenames"
+    cases = [
+        (job("name-default", mixed), 0, []),
+        (job("name-png", mixed, options=(flag,)), 1, ["a/tile.png", "b/tile.png"]),
+        (job("name-all", mixed, options=(flag, "--jpeg", "--webp")), 1,
+         ["a/atlas.webp", "a/photo.jpg", "a/tile.png", "b/atlas.webp", "b/photo.jpg", "b/tile.png"]),
+        (job("name-partial", mixed, options=(flag, "--max-depth", "1", "--jpeg", "--webp")), 2, []),
+        (job("name-summary", mixed, "summary", options=(flag,)), 1, None),
+        (job("name-html", mixed, "html", options=(flag, "--webp")), 1, None),
+        (job("name-empty", "empty", required=False, options=(flag,)), 0, []),
+        (job("name-both-budget", mixed, options=(flag, "--max-format-total-file-bytes", "png:1",
+                                               "--require-format", "png")), 1, ["a/tile.png", "b/tile.png"]),
+    ]
+    manifest, reports = base / "filename-project.json", base / "filename-reports"
+    jobs = [entry for entry, _, _ in cases]
+    write_manifest(manifest, jobs)
+    verify(workspace, jobs, reports, run(workspace, manifest, reports), [code for _, code, _ in cases])
+    for entry, _, expected in cases:
+        if expected is not None:
+            doc = json.loads((reports / f"root-{entry['id']}.json").read_bytes())
+            found = [i["path"] for i in doc["issues"] if i["code"] == "ASSET_FILENAME_COLLISION"]
+            assert found == expected
+            if entry["id"] == "name-partial":
+                assert not doc["complete"] and len(doc["assets"]) >= 2
+            if entry["id"] == "name-both-budget":
+                assert sum(i["code"] == "ASSET_FORMAT_TOTAL_FILE_BYTES_LARGE" for i in doc["issues"]) == 1
+    assert snapshot(workspace) == before
+    for i, options in enumerate(([flag, flag], [flag, "true"], [flag + "=true"])):
+        write_manifest(manifest, [job("invalid", mixed, options=options)])
+        destination = base / f"filename-invalid-{i}"
+        p = run(workspace, manifest, destination)
+        assert p.returncode == 2 and not p.stdout and not destination.exists()
+    assert snapshot(workspace) == before
+
+    # Isolated test-only scanner stand-in: the checker must reject fabricated
+    # missing, duplicate, false, partial or wrong-path collision reports.
+    (workspace / "scan").write_text("""import json, sys
+root = sys.argv[-1]
+asset = lambda path: dict(path=path,width=16,height=16,bytes=152)
+issue = lambda path, severity="warning": dict(path=path,severity=severity,code="ASSET_FILENAME_COLLISION",message="test")
+a,b=asset("a/tile.png"),asset("b/tile.png")
+data=dict(schema_version=1,complete=True,assets=[a,b],issues=[issue(a["path"]),issue(b["path"])])
+status=1
+if root == "missing": data["issues"]=[]; status=0
+elif root == "one": data["issues"].pop()
+elif root == "duplicate": data["issues"].append(data["issues"][0])
+elif root == "wrong": data["issues"][1]=issue("b/other.png")
+elif root == "severity": data["issues"][0]=issue(a["path"],"error")
+elif root == "partial": data["complete"]=False; status=2
+elif root == "case": data["assets"][1]=asset("b/Tile.png")
+elif root == "asset-duplicate": data["assets"].append(a)
+else: raise AssertionError(root)
+print(json.dumps(data)); sys.exit(status)
+""", encoding="utf-8")
+    bad = [("missing", 0), ("one", 1), ("duplicate", 1), ("wrong", 1),
+           ("severity", 1), ("partial", 2), ("case", 1), ("asset-duplicate", 1)]
+    jobs = [job("bad-" + name, name, options=(flag,)) for name, _ in bad]
+    write_manifest(manifest, jobs)
+    destination = base / "filename-bad-reports"
+    result = run(workspace, manifest, destination, doctor=sys.executable)
+    assert result.returncode == 2
+    rows = json.loads((destination / "results.json").read_bytes())["roots"]
+    assert [r["scanner_exit_code"] for r in rows] == [status for _, status in bad]
+    assert all(r["exit_code"] == 2 and r["json_matches_status"] is False for r in rows)
+    return len(cases), 3, len(bad)
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix="asset-ci-") as tmp:
         base = Path(tmp).resolve()
         workspace, literal, clean, before, roots = actual_cases(base)
         rejected = refusals(base, workspace, literal, clean, before)
         controls = failure_controls(base, workspace)
-        print(f"PASS: {roots} actual root reports match release CLI; {rejected} setup refusals; {controls} failure controls")
+        name_roots, name_refused, name_controls = filename_policy_cases(base)
+        print(f"PASS: {roots + name_roots} actual root reports match release CLI; "
+              f"{rejected + name_refused} setup refusals; {controls + name_controls} failure controls")
 
 
 if __name__ == "__main__":
