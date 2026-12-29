@@ -49,6 +49,8 @@ jobs:
         run: python tests/inventory_verify.py
       - name: Verify required named assets across actual preflight roots
         run: python tests/preflight_verify.py
+      - name: Draft and verify named requirements from actual clean baseline reports
+        run: python tests/freeze_requirements.py
       - name: Exercise source-action wrapper and literal inputs
         if: runner.os == 'Linux'
         env:

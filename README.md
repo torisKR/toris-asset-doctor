@@ -123,6 +123,8 @@ If a project stores relative asset keys in a custom UTF-8 field with an explicit
 
 For GitHub Actions and projects with multiple asset inputs, see the [build-input guide](docs/BUILD_INPUTS.md).
 
+For a known-good clean inventory, [draft a named requirement manifest](docs/BUILD_INPUTS.md#draft-named-requirements-from-a-reviewed-baseline) instead of typing every asset label and encoded dimension. Review the draft before using the existing named verifiers to detect missing paths or changed required metadata in later scans.
+
 ### Scan scope and safety
 
 - By default, recursively checks regular files with a case-insensitive `.png` extension. Opt-in `--jpeg` also inspects regular files with a case-insensitive `.jpg` or `.jpeg` extension, and opt-in `--webp` inspects regular files with a literal case-insensitive `.webp` extension for static metadata. The following directory names are skipped (exact case): `.git`, `.hg`, `.svn`, `node_modules`, `target`, `build`, `dist`, `.gradle`, `.dart_tool`, `DerivedData`, `.next`, `.godot`, `Pods`, `.expo`.
