@@ -438,7 +438,9 @@ def demo(base, tools, caller):
 
 def main():
     with tempfile.TemporaryDirectory(prefix="asset-preflight-verify-") as name:
-        base = Path(name)
+        # The native scanner rejects any link in an absolute scan root.
+        # Resolve only our test-owned temporary base (e.g. macOS TMPDIR).
+        base = Path(name).resolve()
         tools, caller = base / "copied tools", base / "empty caller"
         tools.mkdir()
         caller.mkdir()
