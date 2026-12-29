@@ -5,6 +5,7 @@ from html.parser import HTMLParser
 import hashlib
 import json
 import os
+import shutil
 from pathlib import Path
 import struct
 import subprocess
@@ -98,19 +99,19 @@ def file_state(path):
     return stat.st_mtime_ns, stat.st_mode, stat.st_size, hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def invoke(cwd, before, after, expected=0):
+def invoke(cwd, before, after, expected=0, options=()):
     inputs = [file_state(p) for p in (before, after)]
     caller = snapshot(cwd)
-    proc = subprocess.run([sys.executable, str(COMPARATOR), str(before), str(after)],
+    proc = subprocess.run([sys.executable, str(COMPARATOR), str(before), str(after), *options],
                           cwd=cwd, capture_output=True, check=False, timeout=30)
     assert proc.returncode == expected, (proc.returncode, proc.stdout, proc.stderr)
-    if BASELINE:
+    if BASELINE and not options:
         prior = subprocess.run([sys.executable, str(BASELINE), str(before), str(after)],
                                cwd=cwd, capture_output=True, check=False, timeout=30)
         assert (proc.returncode, proc.stdout, proc.stderr) == (prior.returncode, prior.stdout, prior.stderr)
     if expected == 2:
         assert not proc.stdout and proc.stderr.startswith(b"Cannot compare inventories:"), proc
-        html = subprocess.run([sys.executable, str(COMPARATOR), "--html", str(before), str(after)],
+        html = subprocess.run([sys.executable, str(COMPARATOR), "--html", str(before), str(after), *options],
                               cwd=cwd, capture_output=True, check=False, timeout=30)
         assert (html.returncode, html.stdout, html.stderr) == (proc.returncode, proc.stdout, proc.stderr)
     assert inputs == [file_state(p) for p in (before, after)] and snapshot(cwd) == caller
@@ -145,7 +146,8 @@ class HTMLAudit(HTMLParser):
         key = next((k for k in classes if k in self.fields), None)
         if tag == "dd" and classes == ["number"]:
             key = "count"
-        if attrs.get("id") in ("selected-formats", "source-schema", "added-title", "removed-title", "metadata-changed-title"):
+        if attrs.get("id") in ("selected-formats", "source-schema", "added-title", "removed-title", "metadata-changed-title",
+                               "byte-growth-title", "byte-growth-verdict", "byte-growth-limit", "byte-growth-delta"):
             key = attrs["id"]
         if key is not None:
             assert self.capture is None
@@ -199,20 +201,51 @@ def assert_html_model(wire, comparison):
         expected_fields.append("Changed: " + ", ".join(fields))
     assert value("change-fields") == expected_fields
     assert audit.links == ["#added-title", "#removed-title", "#metadata-changed-title"] + ["#comparison-title"] * sum(n >= 20 for n in counts)
-    assert set(audit.ids) == {"comparison-title", "selected-formats", "source-schema", "changes-title", "totals-title", "added-title", "added-hint", "removed-title", "removed-hint", "metadata-changed-title", "metadata-changed-hint"}
+    expected_ids = {"comparison-title", "selected-formats", "source-schema", "changes-title", "totals-title", "added-title", "added-hint", "removed-title", "removed-hint", "metadata-changed-title", "metadata-changed-hint"}
+    gate = comparison.get("byte_growth_gate")
+    if gate is not None:
+        delta = comparison["delta"]["file_bytes"]
+        assert value("byte-growth-title") == ["Net file-byte growth gate"]
+        assert value("byte-growth-verdict") == ["Passed" if gate["passed"] else "Exceeded"]
+        assert value("byte-growth-limit") == [str(gate["limit_bytes"])]
+        assert value("byte-growth-delta") == [f"+{delta}" if delta > 0 else str(delta)]
+        assert (delta <= gate["limit_bytes"]) == gate["passed"]
+        expected_ids |= {"byte-growth-title", "byte-growth-verdict", "byte-growth-limit", "byte-growth-delta"}
+        assert b"the optional byte-growth verdict is not a general policy" in wire
+    else:
+        assert b"Net file-byte growth gate" not in wire
+        assert b"this is not a policy verdict or a file-content check" in wire
+    assert set(audit.ids) == expected_ids
     return audit
 
 
-def invoke_html(cwd, before, after, comparison, form="after"):
+def invoke_html(cwd, before, after, comparison, form="after", options=None):
     inputs = [file_state(p) for p in (before, after)]
     caller = snapshot(cwd)
-    args = (["--html", "--", str(before), str(after)] if form == "before" else [str(before), str(after), "--html"])
+    gate = comparison.get("byte_growth_gate")
+    if options is None:
+        options = ("--max-byte-growth", str(gate["limit_bytes"])) if gate is not None else ()
+    args = (["--html", *options, "--", str(before), str(after)] if form == "before" else
+            [str(before), str(after), "--html", *options])
     proc = subprocess.run([sys.executable, str(COMPARATOR), *args], cwd=cwd,
                           capture_output=True, check=False, timeout=30)
-    assert proc.returncode == 0 and not proc.stderr, (proc.returncode, proc.stderr)
+    expected = 1 if gate is not None and not gate["passed"] else 0
+    assert proc.returncode == expected and not proc.stderr, (proc.returncode, proc.stderr)
     assert_html_model(proc.stdout, comparison)
     assert inputs == [file_state(p) for p in (before, after)] and snapshot(cwd) == caller
     return proc.stdout
+
+
+def assert_growth(cwd, before, after, limit, comparison, passed, options=None):
+    if options is None:
+        options = ("--max-byte-growth", str(limit))
+    result, wire = invoke(cwd, before, after, 0 if passed else 1, options)
+    expected = dict(comparison, byte_growth_gate={"limit_bytes": limit, "passed": passed})
+    assert result == expected
+    assert wire == (json.dumps(expected, indent=2, ensure_ascii=True) + "\n").encode("ascii")
+    html = invoke_html(cwd, before, after, expected, options=options)
+    assert invoke_html(cwd, before, after, expected, form="before") == html
+    return wire, html
 
 
 def snapshot(base):
@@ -263,6 +296,8 @@ def actual_cases(base):
     pairs = []
     paths_empty = []
     runs = 0
+    growth_checks = 0
+    archived = []
     for i, (flags, schema, formats) in enumerate(SCOPES):
         before, after = [reports / f"{i}-{name}.json" for name in ("before", "after")]
         old = scan(roots[0], flags, before, 0)
@@ -291,6 +326,23 @@ def actual_cases(base):
         invoke_html(empty, before, before, same)
         assert not (same["added"] or same["removed"] or same["metadata_changed"])
         assert same["unchanged_count"] == len(old["assets"]) and all(v == 0 for v in same["delta"].values())
+        # Both directions use genuine selected-scope reports; additions and
+        # removals cancel by net bytes, not by the size of new paths alone.
+        delta = comp["delta"]["file_bytes"]
+        assert delta != 0
+        first, second, growing, shrinking = (before, after, comp, reverse) if delta > 0 else (after, before, reverse, comp)
+        growth = abs(delta)
+        assert growing["added"] and growing["removed"]
+        assert sum(a["bytes"] for a in growing["added"]) != growth
+        gate_wire, gate_html = assert_growth(empty, first, second, growth, growing, True)
+        fail_wire, fail_html = assert_growth(empty, first, second, growth - 1, growing, False)
+        assert_growth(empty, first, second, 0, growing, False)
+        assert_growth(empty, first, second, growth + 1, growing, True)
+        assert_growth(empty, first, second, growth, growing, True, ("--max-byte-growth", str(growth).zfill(24)))
+        assert_growth(empty, second, first, 0, shrinking, True)
+        assert_growth(empty, before, before, 0, same, True, ("--max-byte-growth=0",))
+        archived.append((first, second, growth, growing, gate_wire, fail_wire, gate_html, fail_html))
+        growth_checks += 7
         assert snapshot(base) == before_snapshot
         shuffled = reports / f"{i}-reordered.json"
         old["assets"].reverse()
@@ -306,6 +358,10 @@ def actual_cases(base):
         invoke_html(empty, zero, zero, comp_zero)
         assert comp_zero["selected_formats"] == formats and all(v == 0 for v in comp_zero["delta"].values())
         assert comp_zero["before"] == {"asset_count": 0, "file_bytes": 0, "encoded_pixels": 0}
+        before_snapshot = snapshot(base)
+        assert_growth(empty, zero, zero, 0, comp_zero, True)
+        growth_checks += 1
+        assert snapshot(base) == before_snapshot
         pairs.append((before, after))
         paths_empty.append(zero)
         runs += 6
@@ -324,7 +380,22 @@ def actual_cases(base):
     invoke(empty, incomplete, pairs[0][0], 2)
     invoke(empty, pairs[0][0], incomplete, 2)
     assert snapshot(base) == before_snapshot
-    return empty, reports, pairs, runs, invalid + 2
+    for wrong_before, wrong_after in ((incomplete, pairs[0][0]), (pairs[0][0], incomplete),
+                                      (paths_empty[0], paths_empty[1]), (paths_empty[2], paths_empty[3])):
+        invoke(empty, wrong_before, wrong_after, 2, ("--max-byte-growth", "0"))
+    assert snapshot(base) == before_snapshot
+
+    # Replay real report pairs after deleting the source trees. The CLI must
+    # use only the supplied report files, not attempt to inspect asset labels.
+    for root in roots:
+        shutil.rmtree(root)
+    before_snapshot = snapshot(base)
+    for first, second, growth, growing, gate_wire, fail_wire, gate_html, fail_html in archived:
+        assert assert_growth(empty, first, second, growth, growing, True) == (gate_wire, gate_html)
+        assert assert_growth(empty, first, second, growth - 1, growing, False) == (fail_wire, fail_html)
+        growth_checks += 2
+    assert snapshot(base) == before_snapshot
+    return empty, reports, pairs, runs, invalid + 2, growth_checks, 8
 
 
 def report(schema=1, assets=None, formats=None):
@@ -348,9 +419,18 @@ def synthetic_controls(cwd, reports, valid):
     assert pixels > U64_MAX
     assert result["delta"] == {"asset_count": -5, "file_bytes": -5 * U64_MAX, "encoded_pixels": -pixels}
     invoke_html(cwd, old, new, result)
+    growth = 5 * U64_MAX
     reverse = invoke(cwd, new, old)[0]
-    assert reverse["delta"] == {"asset_count": 5, "file_bytes": 5 * U64_MAX, "encoded_pixels": pixels}
+    assert reverse["delta"] == {"asset_count": 5, "file_bytes": growth, "encoded_pixels": pixels}
+    assert growth > U64_MAX
     invoke_html(cwd, new, old, reverse)
+    before_snapshot = snapshot(reports.parent)
+    assert_growth(cwd, new, old, growth, reverse, True)
+    assert_growth(cwd, new, old, growth - 1, reverse, False)
+    assert_growth(cwd, new, old, U64_MAX, reverse, False)
+    assert_growth(cwd, new, old, 20000 * U64_MAX, reverse, True)
+    assert_growth(cwd, old, new, 0, result, True)
+    assert snapshot(reports.parent) == before_snapshot
     # Schema-level metadata labels are not reinterpreted as filenames. A
     # same-path format field difference is a metadata change, not a rename.
     a = {"path": "opaque label", "format": "png", "width": 1, "height": 1, "bytes": 33}
@@ -403,20 +483,64 @@ def synthetic_controls(cwd, reports, valid):
         invalid.write_bytes(raw)
         invoke(cwd, invalid, valid, 2)
     invoke(cwd, reports / "missing.json", valid, 2)
+    before_snapshot = snapshot(reports.parent)
+    invoke(cwd, invalid, valid, 2, ("--max-byte-growth", "0"))
+    invoke(cwd, valid, reports / "missing.json", 2, ("--max-byte-growth", "0"))
+    malformed_options = [("--max-byte-growth", value) for value in
+                         ("", "-1", "+1", " 1", "1 ", "1.0", "1e2", "1_000", "1,000", "１２", "١",
+                          "0" * 25, "9" * 100, str(20000 * U64_MAX + 1))]
+    malformed_options += [("--max-byte-growth",), ("--max-byte-growth=",),
+                          ("--max-byte-growth", "0", "--max-byte-growth", "1"),
+                          ("--max-byte-growth=0", "--max-byte-growth=0"),
+                          ("--max-byte-grow", "0"), ("--m=0",),
+                          ("--max-byte-growth=0", "--max-byte-g=1")]
+    for options in malformed_options:
+        for flags in ((), ("--html",)):
+            proc = subprocess.run([sys.executable, str(COMPARATOR), str(valid), str(valid), *flags, *options],
+                                  cwd=cwd, capture_output=True, check=False, timeout=30)
+            assert proc.returncode == 2 and not proc.stdout and b"error:" in proc.stderr, proc
+    assert snapshot(reports.parent) == before_snapshot
+
+    # Preserve old argument dialect and literal option-looking paths.
+    zero, wire = invoke(cwd, valid, valid)
+    normal_html = invoke_html(cwd, valid, valid, zero)
+    gated_html = invoke_html(cwd, valid, valid, dict(zero, byte_growth_gate={"limit_bytes": 0, "passed": True}))
+    for option in ("--ht", "--htm", "--html"):
+        for flags, expected_html in (((), normal_html), (("--max-byte-growth=0",), gated_html)):
+            proc = subprocess.run([sys.executable, str(COMPARATOR), option, *flags, str(valid), str(valid)],
+                                  cwd=cwd, capture_output=True, check=False, timeout=30)
+            assert (proc.returncode, proc.stdout, proc.stderr) == (0, expected_html, b"")
+    literal = reports / "--max-byte-growth"
+    literal.write_bytes(valid.read_bytes())
+    literal_eq = reports / "--max-byte-growth=0"
+    literal_eq.write_bytes(valid.read_bytes())
+    literal_snapshot = snapshot(reports.parent)
+    for name in (literal.name, literal_eq.name):
+        proc = subprocess.run([sys.executable, str(COMPARATOR), "--", name, name],
+                              cwd=reports, capture_output=True, check=False, timeout=30)
+        assert (proc.returncode, proc.stdout, proc.stderr) == (0, wire, b"")
+        proc = subprocess.run([sys.executable, str(COMPARATOR), "--max-byte-growth=0", "--html", "--", name, name],
+                              cwd=reports, capture_output=True, check=False, timeout=30)
+        assert (proc.returncode, proc.stdout, proc.stderr) == (0, gated_html, b"")
+    assert snapshot(reports.parent) == literal_snapshot
+    for options in (("-h",), ("--help",), ("--he",), ("--hel",)):
+        p = subprocess.run([sys.executable, str(COMPARATOR), *options], cwd=cwd,
+                           capture_output=True, check=False, timeout=30)
+        assert p.returncode == 0 and b"--max-byte-growth" in p.stdout and not p.stderr
     # A deterministic OS output failure, when the platform exposes /dev/full.
     # Use the small valid comparison too, since buffered shutdown writes can
     # otherwise replace the intended exit status with Python's own error.
     output_failure = 0
     full = Path("/dev/full")
     if os.name != "nt" and full.is_char_device():
-        for flags in ([], ["--html"]):
+        for flags in ([], ["--html"], ["--max-byte-growth=0"], ["--html", "--max-byte-growth=0"]):
             with full.open("wb") as stream:
                 proc = subprocess.run([sys.executable, str(COMPARATOR), *flags, str(valid), str(valid)],
                                       cwd=cwd, stdout=stream, stderr=subprocess.PIPE, check=False, timeout=30)
             assert proc.returncode == 2 and proc.stderr == b"Could not write inventory comparison\n", proc.stderr
             output_failure += 1
     assert snapshot(cwd) == caller_snapshot
-    return 3, len(malformed) * 2 + 6, output_failure
+    return 3, len(malformed) * 2 + 6, output_failure, 5, len(malformed_options) * 2 + 4
 
 
 def max_png_header():
@@ -477,12 +601,13 @@ def main():
     BASELINE = args.baseline.resolve() if args.baseline else None
     with tempfile.TemporaryDirectory(prefix="asset-inventory-compare-") as tmp:
         base = Path(tmp).resolve()
-        cwd, reports, pairs, actual, invalid = actual_cases(base)
-        synthetic, synthetic_invalid, output_failure = synthetic_controls(cwd, reports, pairs[0][0])
+        cwd, reports, pairs, actual, invalid, growth, growth_invalid = actual_cases(base)
+        synthetic, synthetic_invalid, output_failure, wide_growth, wide_invalid = synthetic_controls(cwd, reports, pairs[0][0])
         html_controls(base, cwd, reports)
         print(f"PASS: {actual} comparisons of actual scope reports, {invalid} actual mismatch/incomplete refusals; "
               f"{synthetic} synthetic metadata controls, {synthetic_invalid} invalid input refusals, "
-              f"{output_failure} OS output failure controls; HTML parity, all scopes, exact large values, literal labels and no writes")
+              f"{output_failure} OS output failure controls; {growth} actual and {wide_growth} widened growth gates, "
+              f"{growth_invalid + wide_invalid} invalid gated input/option refusals; HTML parity, all scopes, exact large values, literal labels and no writes")
 
 
 if __name__ == "__main__":
