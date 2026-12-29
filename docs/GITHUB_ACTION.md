@@ -57,7 +57,7 @@ by the Asset Doctor action itself.
 | Input | Default | Meaning |
 | --- | --- | --- |
 | `root` | Required | One directory path relative to `GITHUB_WORKSPACE`, or a native absolute path (including on Windows). Spaces and leading dashes are literal. |
-| `report-format` | `summary` | `summary` for compact CI logs; `json` for versioned data; `html` for an offline report. |
+| `report-format` | `summary` | `summary` for compact finding counts; `totals` for compact observed file counts, bytes and encoded pixels; `json` for versioned data; `html` for an offline report. |
 | `require-assets` | `true` | `true` requires at least one successfully inspected image in the selected format(s); explicitly choose `false` for intentionally empty input roots or when using `--min-assets`. |
 | `scan-options` | Empty | Additional scanner arguments, one per line; blank lines are ignored. Use separate lines for a flag and its value. |
 
@@ -113,6 +113,27 @@ with:
 JPEG and WebP require their corresponding selector; the requirement does not
 enable formats implicitly. See the [selected-format guide](BUDGETS.md#optional-selected-format-requirement).
 
+For compact size and inventory checks in the build log, opt into the same
+observed metadata totals as the CLI's `--totals` mode:
+
+```yaml
+with:
+  root: My Game/Textures
+  report-format: totals
+  scan-options: |
+    --jpeg
+    --webp
+```
+
+The text report counts successfully inventoried paths and sums their file
+lengths and encoded width × height, by selected format (including zero-record
+formats) and overall. It does not estimate unique content, packaged size or
+decoded/GPU memory. An incomplete scan reports only the observed subtotal
+and still fails the gate with exit 2. Use `report-format: summary` for finding
+counts by code, or `json` for per-file data. Set `report-format` directly rather
+than adding `--totals` to `scan-options`. The multi-root project manifest's
+report formats remain unchanged.
+
 The action exposes two step outputs:
 
 - `exit-code`: `0` (complete, no findings), `1` (complete with findings), or
@@ -120,10 +141,11 @@ The action exposes two step outputs:
   build failure also returns `2`. Unexpected runner failures may occur before
   outputs can be written; these do not indicate a clean scan.
 - `report-path`: an absolute path to the nonempty report, if the scanner
-  produced one. A fatal input/build error or a fatal summary-mode scan may not
-  produce a report. JSON and HTML reports are saved without dumping their
-  contents into the build log. A summary report is also shown in the build log.
-  The path is local to the current runner job.
+  produced one. A fatal input/build error or a fatal summary- or totals-mode
+  scan may not produce a report. JSON and HTML reports are saved without dumping
+  their contents into the build log. Summary and totals reports are saved as
+  `report.txt` and also shown in the build log, even when a produced report
+  accompanies a failing gate. The path is local to the current runner job.
 
 Run another action step for each required input root, with a different step
 ID. By default, subsequent steps will not run after a failing gate; use the

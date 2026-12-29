@@ -5,7 +5,7 @@ inputs:
     description: Asset directory (relative to the caller's checked-out workspace, or an absolute path).
     required: true
   report-format:
-    description: Report format (summary, json, or html).
+    description: Report format (summary, totals, json, or html).
     default: summary
   require-assets:
     description: Require at least one successfully inspected asset (true or false; use false with --min-assets).

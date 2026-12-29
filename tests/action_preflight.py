@@ -405,6 +405,145 @@ def run_format_total_bytes_wrapper_cases():
         print(f"{len(cases)} selected-format byte-budget wrapper cases passed; exact CLI reports and statuses.")
 
 
+def run_totals_wrapper_cases():
+    """New opt-in compact totals, identical to direct CLI; old controls remain."""
+    with tempfile.TemporaryDirectory(prefix="asset-workflow-totals-") as name:
+        sandbox = Path(name)
+        workspace = sandbox / "Caller project"
+        temp = sandbox / "Runner temp"
+        workspace.mkdir()
+        temp.mkdir()
+        root = "-Totals assets $(literal)"
+        mixed = workspace / root
+        mixed.mkdir()
+        gem = SOURCE / "examples/demo/clean/gem.png"
+        shutil.copyfile(gem, mixed / "secret-sprite.png")
+        shutil.copyfile(SOURCE / "tests/fixtures/jpeg/orientation-6.jpg", mixed / "secret-photo.JPG")
+        shutil.copyfile(SOURCE / "tests/fixtures/webp/aligned.webp", mixed / "secret-atlas.webp")
+        (workspace / "empty").mkdir()
+        partial = workspace / "partial"
+        (partial / "z-child").mkdir(parents=True)
+        shutil.copyfile(gem, partial / "a.png")
+        shutil.copyfile(gem, partial / "z-child/b.png")
+        (workspace / ".cargo").mkdir()
+        (workspace / ".cargo/config.toml").write_text('[build]\ntarget = "inapplicable-app-target"\n')
+        before = snapshot(workspace)
+        before_times = {p.relative_to(workspace): p.stat().st_mtime_ns
+                        for p in workspace.rglob("*") if p.is_file()}
+
+        def unchanged():
+            assert snapshot(workspace) == before
+            assert {p.relative_to(workspace): p.stat().st_mtime_ns
+                    for p in workspace.rglob("*") if p.is_file()} == before_times
+
+        def wrapper(label, path, fmt, required, options, crlf=False, extra=None):
+            output = sandbox / ("totals-" + label)
+            env = dict(os.environ, GITHUB_OUTPUT=str(output), GITHUB_WORKSPACE=str(workspace),
+                       RUNNER_TEMP=str(temp), ASSET_DOCTOR_ACTION_PATH=str(ACTION),
+                       CARGO_BUILD_TARGET="inapplicable-app-target", ASSET_DOCTOR_ROOT=path,
+                       ASSET_DOCTOR_FORMAT=fmt, ASSET_DOCTOR_REQUIRE=required,
+                       ASSET_DOCTOR_OPTIONS=("\r\n".join(options)+"\r\n") if crlf else "\n".join(options))
+            if os.name == "nt":
+                env["RUNNER_OS"] = "Windows"
+            if extra:
+                env.update(extra)
+            proc = subprocess.run(["bash", str(ACTION / "preflight.sh")], cwd=workspace,
+                                  env=env, capture_output=True, check=False)
+            assert proc.returncode == 0, (label, proc)
+            lines = output.read_text().splitlines()
+            outputs = dict(line.split("=", 1) for line in lines)
+            assert len(lines) == len(outputs) and set(outputs) <= {"exit-code", "report-path"}
+            unchanged()
+            return proc, outputs
+
+        selected = ["--jpeg", "--webp"]
+        cases = [
+            ("clean", root, True, selected + ["--require-format", "webp"], 0),
+            ("findings", root, True, selected + ["--max-image-pixels", "1"], 1),
+            ("incomplete", "partial", True, selected + [
+                "--max-entries", "2", "--max-total-file-bytes", "1",
+                "--require-format", "webp"], 2),
+            ("empty-required", "empty", True, selected, 1),
+            ("empty-optional", "empty", False, selected, 0),
+            ("fatal-root", "missing", True, [], 2),
+            ("bad-option", root, True, ["--max-file-bytes", "1; literal"], 2),
+        ]
+        for label, path, required, options, status in cases:
+            proc, outputs = wrapper(label, path, "totals", str(required).lower(), options,
+                                    crlf=(label == "clean"))
+            actual = direct(workspace, path, "totals", required, options)
+            assert actual.returncode == status and outputs["exit-code"] == str(status), (label, proc)
+            if not actual.stdout:
+                assert status == 2
+                assert outputs == {"exit-code": "2"} and not proc.stdout
+                assert actual.stderr and actual.stderr in proc.stderr, {
+                    "fixture": label,
+                    "direct_status": actual.returncode, "wrapper_status": proc.returncode,
+                    "direct_stderr_bytes": len(actual.stderr), "wrapper_stderr_bytes": len(proc.stderr),
+                    "scanner_diagnostic": b"toris-asset-doctor:" in proc.stderr,
+                    "preflight_diagnostic": b"Asset Doctor preflight:" in proc.stderr,
+                    "source_build_failed": b"offline source build failed." in proc.stderr,
+                    "host_target_failed": b"could not identify the native Rust target." in proc.stderr,
+                    "runner_temp_failed": (b"could not locate the runner temporary directory." in proc.stderr
+                                           or b"could not create temporary report directory." in proc.stderr),
+                }
+                continue
+            report = Path(outputs["report-path"])
+            assert report.is_absolute() and report.resolve().is_relative_to(temp.resolve())
+            assert report.name == "report.txt" and report.read_bytes() == proc.stdout == actual.stdout
+            assert not actual.stderr
+            model = direct(workspace, path, "json", required, options)
+            assert model.returncode == status and not model.stderr
+            decoded = json.loads(model.stdout)
+            labels = {"png": "PNG", "jpeg": "JPEG", "webp": "WebP"}
+            assets = decoded["assets"]
+            formats = decoded.get("selected_formats", ["png"])
+
+            def row(label, subset):
+                return (f"{label}: {len(subset)} record(s); {sum(a['bytes'] for a in subset)} file bytes; "
+                        f"{sum(a['width']*a['height'] for a in subset)} encoded pixels.").encode()
+
+            for fmt in formats:
+                assert row("  " + labels[fmt], [a for a in assets if a.get("format", "png") == fmt]) in actual.stdout
+            assert row("Total observed", assets) in actual.stdout
+            errors = sum(issue["severity"] == "error" for issue in decoded["issues"])
+            assert f"{errors} error(s), {len(decoded['issues'])-errors} warning(s)".encode() in actual.stdout
+            assert (b"Status: complete." if decoded["complete"] else
+                    b"Status: incomplete (observed subset only; not exhaustive).") in actual.stdout
+            assert b"secret-" not in actual.stdout
+        # Report-format is the only way to select totals. Reject other output
+        # modes and help before making a temporary build/report directory.
+        controls = [(fmt, ["--totals"]) for fmt in ("summary", "json", "html", "totals")]
+        controls += [("totals", [option]) for option in ("--summary", "--json", "--html", "--dimensions", "--help", "--require-assets")]
+        for i, (fmt, options) in enumerate(controls):
+            temp_before = set(temp.iterdir())
+            proc, outputs = wrapper(f"format-control-{i}", root, fmt, "true", options)
+            assert outputs == {"exit-code": "2"} and not proc.stdout
+            assert b"scan-options cannot set the root, help/version, report-format or require-assets." in proc.stderr
+            assert set(temp.iterdir()) == temp_before
+        for i, fmt in enumerate(("Totals", "totals ", "dimensions")):
+            temp_before = set(temp.iterdir())
+            proc, outputs = wrapper(f"bad-format-{i}", root, fmt, "true", [])
+            assert outputs == {"exit-code": "2"} and not proc.stdout
+            assert b"report-format must be summary, totals, json or html." in proc.stderr
+            assert set(temp.iterdir()) == temp_before
+        temp_before = set(temp.iterdir())
+        proc, outputs = wrapper("bad-require", root, "totals", "invalid", [])
+        assert outputs == {"exit-code": "2"} and not proc.stdout
+        assert b"require-assets must be true or false." in proc.stderr
+        assert set(temp.iterdir()) == temp_before
+        proc, outputs = wrapper("missing-root", "", "totals", "true", [])
+        assert outputs == {"exit-code": "2"} and not proc.stdout
+        assert b"root is required." in proc.stderr
+        assert set(temp.iterdir()) == temp_before
+        proc, outputs = wrapper("build-failure", root, "totals", "true", [],
+                                extra={"RUSTC": str(sandbox / "no-such-compiler")})
+        assert outputs == {"exit-code": "2"} and not proc.stdout
+        assert b"offline source build failed" in proc.stderr
+        unchanged()
+        print(f"{len(cases)} totals scanner cases and {len(controls)+6} wrapper controls passed; exact saved/logged reports, CLI statuses, caller unchanged.")
+
+
 def verify_hosted():
     # These values are supplied by the actual composite steps in ci.yml.
     # `outcome` (not `conclusion`) proves expected nonzero gates failed.
@@ -416,6 +555,11 @@ def verify_hosted():
         ("INCOMPLETE", HOSTED_ROOT, "json", True, ["--max-entries", "1"], 2),
         ("REQUIRED_FORMAT", HOSTED_ROOT, "json", True, ["--webp", "--require-format", "webp"], 1),
         ("FORMAT_BYTES", HOSTED_ROOT, "json", True, ["--jpeg", "--webp", "--max-format-total-file-bytes", "png:1"], 1),
+        ("TOTALS_CLEAN", HOSTED_ROOT, "totals", True, ["--jpeg", "--webp"], 0),
+        ("TOTALS_FINDINGS", "examples/demo/oversized", "totals", True,
+         ["--max-edge-pixels", "8192", "--power-of-two"], 1),
+        ("TOTALS_INCOMPLETE", HOSTED_ROOT, "totals", True,
+         ["--max-entries", "1", "--max-total-file-bytes", "1"], 2),
     ]
     for name, root, fmt, required, options, status in cases:
         assert os.environ[f"ACTION_{name}_OUTCOME"] == ("success" if status == 0 else "failure"), name
@@ -439,6 +583,18 @@ def verify_hosted():
                 assert [issue["code"] for issue in report["issues"]] == ["ASSET_FORMAT_TOTAL_FILE_BYTES_LARGE"]
                 total = sum(a["bytes"] for a in report["assets"] if a["format"] == "png")
                 assert total > 1 and f"total {total} bytes on disk" in report["issues"][0]["message"]
+        if fmt == "totals":
+            assert path.name == "report.txt" and not expected.stderr
+            assert b"Total observed:" in expected.stdout
+            marker = (b"Status: incomplete (observed subset only; not exhaustive)."
+                      if status == 2 else b"Status: complete.")
+            assert marker in expected.stdout
+            if name == "TOTALS_CLEAN":
+                assert b"  JPEG: 0 record(s); 0 file bytes; 0 encoded pixels." in expected.stdout
+                assert b"  WebP: 0 record(s); 0 file bytes; 0 encoded pixels." in expected.stdout
+                assert b"0 error(s), 0 warning(s)" in expected.stdout
+            elif name == "TOTALS_FINDINGS":
+                assert b"0 error(s), 1 warning(s)" in expected.stdout
     assert snapshot(SOURCE / HOSTED_ROOT) == snapshot(SOURCE / "examples/demo/clean")
     print(f"{len(cases)} actual hosted composite actions matched the release CLI exactly.")
 
@@ -454,5 +610,6 @@ if __name__ == "__main__":
         run_lowercase_paths_wrapper_cases()
         run_required_format_wrapper_cases()
         run_format_total_bytes_wrapper_cases()
+        run_totals_wrapper_cases()
     else:
         sys.exit("Usage: python tests/action_preflight.py [--prepare-hosted|--verify-hosted]")
