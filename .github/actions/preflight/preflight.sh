@@ -16,9 +16,9 @@ fail() {
 [[ -n "${ASSET_DOCTOR_ROOT:-}" ]] || fail 'root is required.'
 format="${ASSET_DOCTOR_FORMAT:-}"
 case "$format" in
-    summary) extension=txt ;;
+    summary|totals) extension=txt ;;
     json|html) extension="$format" ;;
-    *) fail 'report-format must be summary, json or html.' ;;
+    *) fail 'report-format must be summary, totals, json or html.' ;;
 esac
 args=(scan "--$format")
 case "${ASSET_DOCTOR_REQUIRE:-}" in
@@ -32,7 +32,7 @@ while IFS= read -r arg; do
     arg="${arg%$'\r'}"
     [[ -n "$arg" ]] || continue
     case "$arg" in
-        --|--help|-h|--version|-V|--json|--html|--summary|--dimensions|--require-assets)
+        --|--help|-h|--version|-V|--json|--html|--summary|--dimensions|--totals|--require-assets)
             fail 'scan-options cannot set the root, help/version, report-format or require-assets.'
             ;;
     esac
@@ -88,8 +88,8 @@ if [[ -s "$report" ]]; then
         output_path="$(cygpath -m "$report")" || fail 'could not convert the report path.'
     fi
     printf 'report-path=%s\n' "$output_path" >> "$GITHUB_OUTPUT"
-    if [[ "$format" == summary ]]; then
-        cat -- "$report" || fail 'could not display the summary.'
+    if [[ "$format" == summary || "$format" == totals ]]; then
+        cat -- "$report" || fail "could not display the $format."
     fi
 fi
 finish "$status"

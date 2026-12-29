@@ -125,6 +125,44 @@ jobs:
             --webp
             --max-format-total-file-bytes
             png:1
+      - name: Report clean observed totals through the actual composite action
+        id: preflight_totals_clean
+        uses: ./.github/actions/preflight
+        env:
+          RUSTUP_TOOLCHAIN: '1.85.0'
+        with:
+          root: '-ci assets $(literal)'
+          report-format: totals
+          scan-options: |
+            --jpeg
+            --webp
+      - name: Report observed totals with findings through the actual composite action
+        id: preflight_totals_findings
+        continue-on-error: true
+        uses: ./.github/actions/preflight
+        env:
+          RUSTUP_TOOLCHAIN: '1.85.0'
+        with:
+          root: examples/demo/oversized
+          report-format: totals
+          scan-options: |
+            --max-edge-pixels
+            8192
+            --power-of-two
+      - name: Report incomplete observed totals through the actual composite action
+        id: preflight_totals_incomplete
+        continue-on-error: true
+        uses: ./.github/actions/preflight
+        env:
+          RUSTUP_TOOLCHAIN: '1.85.0'
+        with:
+          root: '-ci assets $(literal)'
+          report-format: totals
+          scan-options: |
+            --max-entries
+            1
+            --max-total-file-bytes
+            1
       - name: Verify actual action outcomes, report bytes, and untouched assets
         env:
           ACTION_CLEAN_OUTCOME: ${{ steps.preflight_clean.outcome }}
@@ -142,6 +180,15 @@ jobs:
           ACTION_FORMAT_BYTES_OUTCOME: ${{ steps.preflight_format_bytes.outcome }}
           ACTION_FORMAT_BYTES_EXIT: ${{ steps.preflight_format_bytes.outputs.exit-code }}
           ACTION_FORMAT_BYTES_REPORT: ${{ steps.preflight_format_bytes.outputs.report-path }}
+          ACTION_TOTALS_CLEAN_OUTCOME: ${{ steps.preflight_totals_clean.outcome }}
+          ACTION_TOTALS_CLEAN_EXIT: ${{ steps.preflight_totals_clean.outputs.exit-code }}
+          ACTION_TOTALS_CLEAN_REPORT: ${{ steps.preflight_totals_clean.outputs.report-path }}
+          ACTION_TOTALS_FINDINGS_OUTCOME: ${{ steps.preflight_totals_findings.outcome }}
+          ACTION_TOTALS_FINDINGS_EXIT: ${{ steps.preflight_totals_findings.outputs.exit-code }}
+          ACTION_TOTALS_FINDINGS_REPORT: ${{ steps.preflight_totals_findings.outputs.report-path }}
+          ACTION_TOTALS_INCOMPLETE_OUTCOME: ${{ steps.preflight_totals_incomplete.outcome }}
+          ACTION_TOTALS_INCOMPLETE_EXIT: ${{ steps.preflight_totals_incomplete.outputs.exit-code }}
+          ACTION_TOTALS_INCOMPLETE_REPORT: ${{ steps.preflight_totals_incomplete.outputs.report-path }}
         run: python tests/action_preflight.py --verify-hosted
 
   html-report:
