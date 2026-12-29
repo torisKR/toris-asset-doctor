@@ -118,6 +118,13 @@ To require an expected format, use an options array such as
 value (`png`, `jpeg`, `webp`), and JPEG/WebP require explicit selection. It can
 coexist with the default overall presence check; an incomplete scan does not
 produce a final selected-format finding.
+To budget just one selected format, an options array can be
+`["--max-format-total-file-bytes", "webp:10485760", "--webp"]`. It accepts one
+typed value with an explicit selected format and positive decimal byte limit;
+the scanner checks the u64 range and format opt-in. A zero subtotal passes,
+and incomplete scans make no final selected-format byte-budget finding.
+The JSON status check reconciles the optional rule with the reported byte
+sum and root finding. Whole-inventory and presence rules remain independent.
 No shell is used to invoke the scanner. See the [budget guide](BUDGETS.md).
 
 ### Reports and exit status

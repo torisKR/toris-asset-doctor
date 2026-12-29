@@ -111,6 +111,20 @@ jobs:
             --webp
             --require-format
             webp
+      - name: Gate a selected-format file-byte budget through the actual composite action
+        id: preflight_format_bytes
+        continue-on-error: true
+        uses: ./.github/actions/preflight
+        env:
+          RUSTUP_TOOLCHAIN: '1.85.0'
+        with:
+          root: '-ci assets $(literal)'
+          report-format: json
+          scan-options: |
+            --jpeg
+            --webp
+            --max-format-total-file-bytes
+            png:1
       - name: Verify actual action outcomes, report bytes, and untouched assets
         env:
           ACTION_CLEAN_OUTCOME: ${{ steps.preflight_clean.outcome }}
@@ -125,6 +139,9 @@ jobs:
           ACTION_REQUIRED_FORMAT_OUTCOME: ${{ steps.preflight_required_format.outcome }}
           ACTION_REQUIRED_FORMAT_EXIT: ${{ steps.preflight_required_format.outputs.exit-code }}
           ACTION_REQUIRED_FORMAT_REPORT: ${{ steps.preflight_required_format.outputs.report-path }}
+          ACTION_FORMAT_BYTES_OUTCOME: ${{ steps.preflight_format_bytes.outcome }}
+          ACTION_FORMAT_BYTES_EXIT: ${{ steps.preflight_format_bytes.outputs.exit-code }}
+          ACTION_FORMAT_BYTES_REPORT: ${{ steps.preflight_format_bytes.outputs.report-path }}
         run: python tests/action_preflight.py --verify-hosted
 
   html-report:

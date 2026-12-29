@@ -1,10 +1,10 @@
 //! Offline terminal interface. Parsing is independent of filesystem access.
 use crate::model::{ImageFormat, Issue, Limits, ScanReport, Severity, MAX_DEPTH, MAX_ENTRIES};
-use crate::policy::{AspectRatio, Budgets, DimensionMultiple, ExactDimensions};
+use crate::policy::{AspectRatio, Budgets, DimensionMultiple, ExactDimensions, FormatFileBudget};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::{self, Write};
-use std::num::NonZeroU32;
+use std::num::{NonZeroU32, NonZeroU64};
 use std::path::{Path, PathBuf};
 
 const HELP: &str = "\
@@ -36,6 +36,7 @@ Examples:
   toris-asset-doctor scan ./textures --power-of-two
   toris-asset-doctor scan ./textures --lowercase-paths
   toris-asset-doctor scan ./assets --jpeg --max-total-file-bytes 52428800
+  toris-asset-doctor scan ./textures --webp --max-format-total-file-bytes webp:10485760
   toris-asset-doctor scan ./textures --webp --max-total-image-pixels 104857600
 
 Options:
@@ -58,6 +59,7 @@ Options:
   --max-file-bytes N   Review files over N bytes (default 8388608).
   --max-image-pixels N Review images over N encoded pixels (off by default).
   --max-total-file-bytes N Review completed inventory totals over N on-disk bytes (opt-in).
+  --max-format-total-file-bytes F:N Review completed totals of selected F over N on-disk bytes (opt-in).
   --max-total-image-pixels N Review completed inventory totals over N encoded pixels (opt-in).
   --dimension-multiple WxH Review encoded dimensions not divisible by W and H (opt-in).
   --aspect-ratio W:H Review encoded width:height ratios different from W:H (opt-in).
@@ -81,6 +83,8 @@ The minimum edge cannot exceed the effective maximum edge (default 4096).
 --max-assets cannot exceed --max-entries; --min-assets cannot exceed --max-assets.
 --require-format accepts one exact lowercase value. jpeg and webp require
 --jpeg and --webp respectively; it does not select additional formats.
+--max-format-total-file-bytes accepts one lowercase png:N, jpeg:N or webp:N
+with a positive decimal u64 byte maximum. jpeg and webp likewise require opt-in.
 
 ROOT defaults to the current folder. Use ./scan or -- scan for a folder named
 scan, or ./--name for a folder whose name begins with '-'.
@@ -161,6 +165,28 @@ fn required_format_value(value: Option<OsString>) -> Result<ImageFormat, String>
     }
 }
 
+fn format_file_budget_value(value: Option<OsString>) -> Result<FormatFileBudget, String> {
+    let error = || {
+        usage_error("--max-format-total-file-bytes needs png:N, jpeg:N or webp:N with a positive decimal integer from 1 to 18446744073709551615.")
+    };
+    let (name, maximum) = value
+        .as_deref()
+        .and_then(|s| s.to_str())
+        .and_then(|s| s.split_once(':'))
+        .ok_or_else(error)?;
+    let format = match name {
+        "png" => ImageFormat::Png,
+        "jpeg" => ImageFormat::Jpeg,
+        "webp" => ImageFormat::Webp,
+        _ => return Err(error()),
+    };
+    if maximum.is_empty() || !maximum.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(error());
+    }
+    let maximum = maximum.parse::<NonZeroU64>().map_err(|_| error())?;
+    Ok(FormatFileBudget { format, maximum })
+}
+
 fn positive_pair(value: Option<OsString>, separator: char) -> Option<(NonZeroU32, NonZeroU32)> {
     let parse_side = |side: &str| {
         if side.is_empty() || !side.bytes().all(|b| b.is_ascii_digit()) {
@@ -224,6 +250,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
     let mut file_budget = None;
     let mut pixel_budget = None;
     let mut total_file_budget = None;
+    let mut format_file_budget = None;
     let mut total_pixel_budget = None;
     let mut min_assets = None;
     let mut max_assets = None;
@@ -370,6 +397,10 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
                     )?);
                     continue;
                 }
+                Some("--max-format-total-file-bytes") if format_file_budget.is_none() => {
+                    format_file_budget = Some(format_file_budget_value(args.next())?);
+                    continue;
+                }
                 Some("--max-total-image-pixels") if total_pixel_budget.is_none() => {
                     total_pixel_budget = Some(budget_value(
                         args.next(),
@@ -417,6 +448,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
                     | "--max-file-bytes"
                     | "--max-image-pixels"
                     | "--max-total-file-bytes"
+                    | "--max-format-total-file-bytes"
                     | "--max-total-image-pixels"
                     | "--dimension-multiple"
                     | "--aspect-ratio"
@@ -482,6 +514,13 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
         }
         _ => (),
     }
+    if let Some(budget) = format_file_budget {
+        match budget.format {
+            ImageFormat::Jpeg if !flags.jpeg => return Err(usage_error("--max-format-total-file-bytes jpeg:N needs --jpeg; the budget does not select additional formats.")),
+            ImageFormat::Webp if !flags.webp => return Err(usage_error("--max-format-total-file-bytes webp:N needs --webp; the budget does not select additional formats.")),
+            _ => (),
+        }
+    }
     let defaults = Budgets::default();
     let max_edge_pixels = edge_budget.unwrap_or(defaults.max_edge_pixels);
     if let Some(minimum) = min_edge_budget {
@@ -501,6 +540,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
             max_file_bytes: file_budget.unwrap_or(defaults.max_file_bytes),
             max_image_pixels: pixel_budget,
             max_total_file_bytes: total_file_budget,
+            max_format_total_file_bytes: format_file_budget,
             max_total_image_pixels: total_pixel_budget,
             min_assets,
             max_assets,
@@ -788,6 +828,9 @@ fn scan_and_report(
         .issues
         .extend(crate::policy::evaluate(&report.assets, budgets));
     if let Some(issue) = crate::policy::evaluate_total_file_bytes(&report, budgets) {
+        report.issues.push(issue);
+    }
+    if let Some(issue) = crate::policy::evaluate_format_total_file_bytes(&report, budgets) {
         report.issues.push(issue);
     }
     if let Some(issue) = crate::policy::evaluate_total_image_pixels(&report, budgets) {

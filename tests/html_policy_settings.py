@@ -225,7 +225,7 @@ def assert_settings(page, expected, report):
     )
     # Each selected aggregate rule has one additional hint and two number
     # codes; keep exact coverage of every existing setting and all extra text.
-    extra = 3 * sum(name in (BYTE_FLAG, "--max-total-image-pixels") for name, _ in expected)
+    extra = 3 * sum(name in (BYTE_FLAG, "--max-total-image-pixels", "--max-format-total-file-bytes") for name, _ in expected)
     assert len(ratios) == 4 + 4 * len(rows) + extra, ratios
     assert all(ratio >= 4.5 for _, ratio in ratios), ratios
     return min(ratio for _, ratio in ratios), len(rows)

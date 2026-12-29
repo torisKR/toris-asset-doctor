@@ -16,6 +16,7 @@ SUFFIX = {"json": "json", "html": "html", "summary": "txt"}
 # The scanner remains authoritative for numeric ranges and policy interactions.
 FLAG_OPTIONS = {"--jpeg", "--webp", "--power-of-two", "--lowercase-paths"}
 FORMAT_OPTION = "--require-format"
+FORMAT_BUDGET_OPTION = "--max-format-total-file-bytes"
 FORMAT_VALUES = {"png", "jpeg", "webp"}
 VALUE_OPTIONS = {
     "--max-entries": None,
@@ -84,12 +85,16 @@ def validate_options(options):
     tokens = iter(options)
     for flag in tokens:
         if flag in seen or (flag not in FLAG_OPTIONS and flag not in VALUE_OPTIONS
-                            and flag != FORMAT_OPTION):
+                            and flag not in (FORMAT_OPTION, FORMAT_BUDGET_OPTION)):
             raise ValueError("options contain an unknown or repeated scan flag")
         seen.add(flag)
         if flag == FORMAT_OPTION:
             if next(tokens, "") not in FORMAT_VALUES:
                 raise ValueError("--require-format needs exactly one of png, jpeg or webp")
+        elif flag == FORMAT_BUDGET_OPTION:
+            name, separator, maximum = next(tokens, "").partition(":")
+            if name not in FORMAT_VALUES or not separator or not positive_decimal(maximum):
+                raise ValueError("--max-format-total-file-bytes needs png:N, jpeg:N or webp:N with a positive decimal byte value")
         elif flag in VALUE_OPTIONS:
             value = next(tokens, "")
             separator = VALUE_OPTIONS[flag]
@@ -182,12 +187,45 @@ def has_required_metadata(report, schema, required):
     return False
 
 
+def format_budget_matches(report, schema, options):
+    name, maximum = options[options.index(FORMAT_BUDGET_OPTION) + 1].split(":")
+    maximum = int(maximum.lstrip("0"))
+    formats = ["png"] + [fmt for fmt in ("jpeg", "webp") if f"--{fmt}" in options]
+    if (name not in formats or not 1 <= maximum <= (1 << 64) - 1
+            or (schema == 4 and report.get("selected_formats") != formats)):
+        return False
+    total = 0
+    paths = set()
+    for record in report["assets"]:
+        if not isinstance(record, dict):
+            return False
+        fmt = record.get("format") if schema != 1 else "png"
+        size = record.get("bytes")
+        if (fmt not in formats or (schema == 1 and "format" in record)
+                or type(size) is not int or not 1 <= size <= (1 << 64) - 1
+                or not isinstance(record.get("path"), str) or not record["path"]
+                or record["path"] in paths
+                or any(type(record.get(key)) is not int or record[key] <= 0
+                       for key in ("width", "height"))):
+            return False
+        paths.add(record["path"])
+        if fmt == name:
+            total += size
+    findings = [issue for issue in report["issues"] if isinstance(issue, dict)
+                and issue.get("code") == "ASSET_FORMAT_TOTAL_FILE_BYTES_LARGE"]
+    return (len(findings) == int(report["complete"] and total > maximum)
+            and all(issue.get("severity") == "warning" and issue.get("path") == ""
+                    for issue in findings))
+
+
 def json_matches_status(path, code, job):
     report = read_json(path)
     schema = 4 if "--webp" in job["options"] else 3 if "--jpeg" in job["options"] else 1
     if (not isinstance(report, dict) or type(report.get("schema_version")) is not int
             or report["schema_version"] != schema or type(report.get("complete")) is not bool
             or not isinstance(report.get("assets"), list) or not isinstance(report.get("issues"), list)):
+        return False
+    if FORMAT_BUDGET_OPTION in job["options"] and not format_budget_matches(report, schema, job["options"]):
         return False
     if code == 0:
         minimum = int(job["require_assets"])
