@@ -47,6 +47,8 @@ jobs:
         run: python tests/preflight_compare.py
       - name: Verify required named assets in actual complete JSON inventories
         run: python tests/inventory_verify.py
+      - name: Verify required named assets across actual preflight roots
+        run: python tests/preflight_verify.py
       - name: Exercise source-action wrapper and literal inputs
         if: runner.os == 'Linux'
         env:

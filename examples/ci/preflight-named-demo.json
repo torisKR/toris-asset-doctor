@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "roots": [
+    {
+      "id": "tiles",
+      "root": "examples/demo/clean",
+      "require_assets": false,
+      "options": ["--min-assets", "2", "--max-assets", "2"]
+    },
+    {
+      "id": "backgrounds",
+      "root": "examples/demo/oversized",
+      "options": ["--max-edge-pixels", "4096"]
+    }
+  ]
+}
