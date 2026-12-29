@@ -302,15 +302,42 @@ def section_html(parts, key, title, hint, empty, rows):
     parts.append('</section>\n')
 
 
+def growth_gate_html(result):
+    """Static, exact presentation of the already evaluated optional gate."""
+    gate = result["byte_growth_gate"]
+    delta = result["delta"]["file_bytes"]
+    signed = f"+{delta}" if delta > 0 else str(delta)
+    verdict, explanation = (
+        ("Passed", "Reported change is at or below the configured maximum (exit 0).")
+        if gate["passed"] else
+        ("Exceeded", "Reported change exceeds the configured maximum (exit 1).")
+    )
+    return (
+        '<section class="totals" aria-labelledby="byte-growth-title">'
+        '<h2 id="byte-growth-title">Net file-byte growth gate</h2>'
+        f'<p class="hint"><strong id="byte-growth-verdict">{verdict}</strong> — {explanation}</p>'
+        '<dl class="metric-values">'
+        f'<div><dt>Maximum permitted growth (bytes)</dt><dd id="byte-growth-limit" class="number gate-value">{gate["limit_bytes"]}</dd></div>'
+        f'<div><dt>Actual net change (bytes)</dt><dd id="byte-growth-delta" class="number gate-value">{signed}</dd></div></dl>'
+        '<p class="hint">This gate uses net after-minus-before reported lengths, not package size or memory.</p></section>'
+    )
+
+
 def render_html(result):
     """Deterministic UTF-8 presentation of the existing comparison result."""
     scope = ", ".join(FORMAT_LABELS[fmt] for fmt in result["selected_formats"])
+    gated = "byte_growth_gate" in result
+    lead = ("Comparison of two complete observed metadata inventories. Review the differences; "
+            "the optional byte-growth verdict is not a general policy or a file-content check."
+            if gated else "Comparison of two complete observed metadata inventories. Review the differences; this is not a policy verdict or a file-content check.")
     parts = [HTML_HEADER,
              '<header class="hero" aria-labelledby="comparison-title"><p class="eyebrow">TORIS / ASSET DOCTOR · INVENTORY COMPARISON</p>',
              '<h1 id="comparison-title" tabindex="-1">Inventory metadata comparison</h1>',
-             '<p class="lead">Comparison of two complete observed metadata inventories. Review the differences; this is not a policy verdict or a file-content check.</p>',
-             f'<p class="scope"><strong>Selected formats:</strong> <span id="selected-formats">{scope}</span> · Source schema <span id="source-schema">{result["source_schema_version"]}</span></p>',
-             '<section class="totals" aria-labelledby="changes-title"><h2 id="changes-title">Inventory changes</h2><dl class="count-grid">']
+             f'<p class="lead">{lead}</p>',
+             f'<p class="scope"><strong>Selected formats:</strong> <span id="selected-formats">{scope}</span> · Source schema <span id="source-schema">{result["source_schema_version"]}</span></p>']
+    if gated:
+        parts.append(growth_gate_html(result))
+    parts.append('<section class="totals" aria-labelledby="changes-title"><h2 id="changes-title">Inventory changes</h2><dl class="count-grid">')
     for label, value in (("Added records", len(result["added"])), ("Removed records", len(result["removed"])),
                          ("Metadata changed", len(result["metadata_changed"])), ("Unchanged metadata", result["unchanged_count"])):
         parts.append(f'<div class="count-card"><dt>{label}</dt><dd class="number">{value}</dd></div>')
@@ -336,17 +363,54 @@ def render_html(result):
     return "".join(parts).encode("utf-8")
 
 
-def main():
+def byte_growth_limit(value):
+    # At most 20,000 selected records with at most u64 file bytes each.
+    # Bound the spelling too, before int(), regardless of Python version.
+    maximum = 20000 * U64_MAX
+    if not 1 <= len(value) <= len(str(maximum)) or any(c not in "0123456789" for c in value):
+        raise argparse.ArgumentTypeError("expected 1 to 24 ASCII decimal digits")
+    number = int(value)
+    if number > maximum:
+        raise argparse.ArgumentTypeError(f"maximum byte growth is {maximum}")
+    return number
+
+
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    # Preserve the original parser, including --html abbreviations and
+    # diagnostic usage, when the new gate is not explicitly selected. A
+    # literal path after "--" is data, never an option. Explicit help shows
+    # the new flag; only full spelling enables the gate.
+    option_words = argv[:argv.index("--")] if "--" in argv else argv
+    option_names = [word.partition("=")[0] for word in option_words]
+    gate_option = "--max-byte-growth"
+    gated = gate_option in option_names
+    help_requested = any(word in ("-h", "--help", "--he", "--hel") for word in option_words)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("before", type=Path, help="complete --json report for the earlier inventory")
     parser.add_argument("after", type=Path, help="complete --json report for the later inventory")
     parser.add_argument("--html", action="store_true", help="write a self-contained offline HTML comparison instead of JSON")
-    args = parser.parse_args()
+    if gated or help_requested:
+        parser.add_argument(gate_option, type=byte_growth_limit, action="append", metavar="N",
+                            help="fail if net reported file-byte growth exceeds N (nonnegative integer)")
+        if any(name.startswith("--") and len(name) > 2 and name != gate_option
+               and gate_option.startswith(name) for name in option_names):
+            parser.error("use the full --max-byte-growth option, not an abbreviation")
+    args = parser.parse_args(argv)
+    limits = getattr(args, "max_byte_growth", None)
+    if limits and len(limits) != 1:
+        parser.error("--max-byte-growth may only be supplied once")
     try:
         result = compare(read_report(args.before, "before"), read_report(args.after, "after"))
     except ValueError as error:
         print(f"Cannot compare inventories: {error}", file=sys.stderr)
         return 2
+    status = 0
+    if limits is not None:
+        limit = limits[0]
+        passed = result["delta"]["file_bytes"] <= limit
+        result["byte_growth_gate"] = {"limit_bytes": limit, "passed": passed}
+        status = 0 if passed else 1
     # Validate and compare everything before emitting any stdout. JSON escapes
     # non-ASCII text; binary stdout keeps the wire format deterministic.
     payload = render_html(result) if args.html else (json.dumps(result, indent=2, ensure_ascii=True) + "\n").encode("ascii")
@@ -363,7 +427,7 @@ def main():
     except OSError:
         print("Could not write inventory comparison", file=sys.stderr)
         return 2
-    return 0
+    return status
 
 
 if __name__ == "__main__":

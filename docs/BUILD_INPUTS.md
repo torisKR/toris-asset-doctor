@@ -222,10 +222,44 @@ relative path and its before/after format, encoded dimensions, and file bytes.
 Each list is sorted by path; `unchanged_count` counts matching metadata. A
 literal case or Unicode spelling difference stays a separate path.
 
-Exit **0** means the comparison succeeded, even when metadata changed. Exit
-**2** means the input or comparison failed. This is not a new policy gate:
-review the counts/deltas or apply your own CI thresholds. The script compares
-successfully inspected inventory records, not physical file creation/deletion,
+By default, exit **0** means the comparison succeeded, even when metadata
+changed. Exit **2** means the input or comparison failed. To opt into a CI
+gate on net growth in reported file bytes, for example:
+
+```sh
+python3 examples/ci/compare_inventory.py ../art-before.json ../art-after.json --max-byte-growth 1048576
+```
+
+`--max-byte-growth N` allows after-minus-before `delta.file_bytes` up to and
+including N bytes. Shrinking inventories always pass; `0` permits no net
+growth. The threshold accepts 1–24 ASCII decimal digits including leading
+zeros, at most `368934881474191032300000` (20,000 selected records ×
+maximum u64 file bytes). Signs, separators, fractions, non-ASCII digits,
+longer numbers, and repeated options are invalid. The gate adds only
+`"byte_growth_gate": {"limit_bytes": N, "passed": true/false}` to the JSON
+comparison. Exit **1** means that a valid comparison exceeded the chosen
+limit; the complete selected output (JSON or HTML) remains on stdout.
+Equality and smaller deltas pass (exit **0**); invalid arguments or reports
+still fail with exit **2** and no comparison. Without the option, the JSON,
+HTML and exit behavior are unchanged. Use the full option name.
+This threshold uses net reported bytes across successful
+selected-path records, including additions and removals; it is not a
+limit on additions alone, package/installed size or decoded memory.
+
+To keep a visual report of the same gate even when it fails (exit 1):
+
+```sh
+python3 examples/ci/compare_inventory.py ../art-before.json ../art-after.json --max-byte-growth 1048576 --html > ../art-comparison.html
+```
+
+The offline HTML adds the **Net file-byte growth gate** near the top with
+the explicit Passed/Exceeded verdict, exact nonnegative threshold and
+signed observed delta in bytes. It keeps the full comparison, works in
+print and dark mode, and does not imply a general policy or store-size
+verdict. CI should still honor the actual exit code.
+
+The script compares successfully inspected inventory records, not physical
+file creation/deletion,
 changes to findings, full image content, decoded pixels, or GPU memory. An
 asset that becomes unreadable or unsupported may disappear from the inventory;
 same metadata does not mean same content. It does not infer renames or read
