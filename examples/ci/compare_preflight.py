@@ -51,7 +51,12 @@ def complete_code(value):
     return type(value) is int and value in (0, 1)
 
 
-def load_index(directory, label):
+def load_index(directory, label, *, allow_incomplete=False):
+    # Only the observed-subset summary opts into status 2 with canonical,
+    # successfully checked JSON. Existing consumers stay complete-only.
+    def accepted_code(value):
+        return complete_code(value) or (allow_incomplete and type(value) is int and value == 2)
+
     try:
         info = directory.lstat()
         if not stat.S_ISDIR(info.st_mode) or reparse(info):
@@ -59,9 +64,10 @@ def load_index(directory, label):
         index = decode(read_regular(directory / "results.json"))
         if (not isinstance(index, dict) or set(index) != INDEX_FIELDS
                 or type(index["schema_version"]) is not int or index["schema_version"] != 1
-                or not complete_code(index["exit_code"])
+                or not accepted_code(index["exit_code"])
                 or not isinstance(index["roots"], list) or not index["roots"]):
-            raise ValueError("expected a complete schema 1 results.json index")
+            raise ValueError("expected a schema 1 results.json index with canonical JSON reports"
+                             if allow_incomplete else "expected a complete schema 1 results.json index")
         roots = {}
         folded = set()
         for number, row in enumerate(index["roots"], 1):
@@ -74,12 +80,13 @@ def load_index(directory, label):
             folded.add(name.lower())
             if (not string(row["root"], nonempty=True)
                     or any(ord(c) < 32 for c in row["root"]) or row["report_format"] != "json"
-                    or not complete_code(row["exit_code"]) or not complete_code(row["scanner_exit_code"])
+                    or not accepted_code(row["exit_code"]) or not accepted_code(row["scanner_exit_code"])
                     or row["exit_code"] != row["scanner_exit_code"]
                     or row["report"] != f"root-{name}.json"
                     or type(row["report_bytes"]) is not int or row["report_bytes"] <= 0
                     or row["json_matches_status"] is not True):
-                raise ValueError(f"root {name} must index a complete canonical JSON report")
+                raise ValueError(f"root {name} must index a checked canonical JSON report"
+                                 if allow_incomplete else f"root {name} must index a complete canonical JSON report")
             roots[name] = row
         if max(row["exit_code"] for row in roots.values()) != index["exit_code"]:
             raise ValueError("overall exit code does not match indexed root results")

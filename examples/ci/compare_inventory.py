@@ -58,7 +58,7 @@ def inventory_path(value):
                    or "\u2028" <= c <= "\u202e" or "\u2066" <= c <= "\u206f" for c in value)
 
 
-def validate(report):
+def validate(report, *, allow_incomplete=False):
     if not isinstance(report, dict) or type(report.get("schema_version")) is not int:
         raise ValueError("expected a versioned JSON report object")
     schema = report["schema_version"]
@@ -66,7 +66,10 @@ def validate(report):
         raise ValueError("supported inventory schemas are 1, 3 and 4")
     if set(report) != (FIELDS | ({"selected_formats"} if schema == 4 else set())):
         raise ValueError("report fields do not match the selected schema")
-    if report["complete"] is not True:
+    if allow_incomplete:
+        if type(report["complete"]) is not bool:
+            raise ValueError("invalid report completeness marker")
+    elif report["complete"] is not True:
         raise ValueError("only complete reports can be compared")
     if schema == 1:
         formats = ["png"]

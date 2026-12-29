@@ -187,6 +187,91 @@ establish cross-root duplicate content. They do not prove which files the build 
 package, verify pixel data, or test animations; keep your engine import,
 packaging and build validation as separate checks.
 
+## Summarize observed metadata across preflight roots
+
+The single-root `--totals` and `--summary` modes are useful for individual
+folders. For a CI artifact spanning multiple roots, the optional
+[summarize_preflight.py](../examples/ci/summarize_preflight.py) helper reads
+an existing **all-JSON** preflight directory and produces one compact,
+deterministic JSON summary. It includes valid incomplete observations,
+without turning the preflight into a successful gate.
+
+Run the existing preflight command first and keep the original index,
+reports and exit code. Then, even when a checked JSON scan had findings or a
+genuine partial result, a separate command can summarize the observations:
+
+```sh
+python3 examples/ci/summarize_preflight.py ../asset-project-reports
+# Only if desired, redirect to a fresh artifact outside the source trees:
+python3 examples/ci/summarize_preflight.py ../asset-project-reports > ../preflight-observed-summary.json
+```
+
+For a reproducible example, run the included all-JSON demo from the source
+checkout with a fresh report directory:
+
+```sh
+cargo build --release --locked --offline
+python3 examples/ci/preflight_inputs.py --manifest examples/ci/preflight-named-demo.json --doctor target/release/toris-asset-doctor --reports-dir ../asset-summary-demo-reports
+python3 examples/ci/summarize_preflight.py ../asset-summary-demo-reports
+```
+
+Run these commands separately. The demo produces two complete roots, three
+observed records, one warning, and both the preflight and summarizer exit
+**1**. On Windows use `python` and
+`target/release/toris-asset-doctor.exe`.
+
+The versioned result (`preflight_summary_schema_version: 1`) contains
+overall and per-root observed metadata record counts, summed on-disk file
+bytes, summed encoded width × height in pixels, and counts grouped by
+finding severity and code. It includes selected format subtotals in PNG,
+JPEG, WebP order, even zero-record selected formats, and exact root IDs,
+source schema, entries seen, scanner exit codes and completeness markers.
+The aggregate identifies incomplete root IDs. Finding counts count issue
+records, not unique files. Asset paths, original root paths and free-form
+messages are omitted; inspect the original reports when you need details.
+
+An incomplete run contains only observed metadata. A zero-record partial
+result is not proof of an empty folder. Summed quantities count each
+observed record in each logical root, including repetitions if roots
+overlap; they are not package contents, unique asset/content counts,
+installed size, decoded memory or GPU-memory estimates. The helper does
+not validate full image pixels, actual frames or engine/store rules.
+
+The summary preserves the validated preflight status:
+- Exit **0** with summary JSON: all roots complete, no findings.
+- Exit **1** with summary JSON: complete with findings.
+- Exit **2** with summary JSON: at least one valid partial report; only
+  observed data is summarized. A partial report never becomes a clean gate.
+- Exit **2** without summary JSON: invalid source or unreadable/inconsistent
+  report/index, fatal scan, unsupported source format, or size/shape limit
+  exceeded. An OS output failure also exits 2 and can interrupt a write;
+  shell redirection is not atomic.
+
+The helper requires every indexed result to be a nonempty, canonical JSON
+report which passed the preflight runner's consistency check. It validates
+schema, selected formats, metadata and original completion and exit status.
+The current scanner uses the explicit `SCAN_FAILED` error for a fatal root
+report; that report is refused even if it contains JSON. An incomplete
+report must have at least one current scanner incomplete error marker:
+`IO_ERROR`, `JPEG_HEADER_LIMIT`, `WEBP_HEADER_LIMIT`,
+`SCAN_ENTRY_LIMIT`, `PATH_UNSUPPORTED` or `SCAN_DEPTH_LIMIT`.
+A contradictory marker, even in a complete report, is refused. Other
+well-formed finding codes can still be counted; code labels must be ASCII
+upper-case/digits/underscore (1–64 characters, beginning with a letter).
+This explicitly observed-only helper does not relax the existing
+comparison, named, overlay or freeze checks: those remain complete-only.
+Keep the original reports and gate status separate from the summary.
+
+Use Python 3's standard library and keep the existing comparison,
+verification and `freeze_requirements.py` helpers beside this script.
+It reads the supplied trusted, quiescent local preflight directory's fixed
+index and canonical JSON leaves, rejects directory/report symbolic links
+and reparse points, never opens source assets or resolves original root/path
+labels, and writes only to stdout. Limits are 64 indexed roots, 1 MiB
+index, 32 MiB per report, 64 MiB total indexed reports, 4096 distinct
+severity/code groups, and 8 MiB result. No output is emitted for input
+refusals.
+
 ## Check exact relative keys across overlay roots
 
 Some app and game builds use a shared asset-key namespace for common artwork
