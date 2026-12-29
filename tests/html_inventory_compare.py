@@ -108,6 +108,20 @@ def assert_dom(page, comparison, appearance):
     assert page.locator(".count-card dd").all_text_contents() == [str(len(comparison[k])) for k in GROUPS] + [str(comparison["unchanged_count"])]
     assert page.locator("#selected-formats").text_content() == ", ".join(LABELS[x] for x in comparison["selected_formats"])
     assert page.locator("#source-schema").text_content() == str(comparison["source_schema_version"])
+    gate = comparison.get("byte_growth_gate")
+    gate_section = page.get_by_role("region", name="Net file-byte growth gate", exact=True)
+    expect(gate_section).to_have_count(int(gate is not None))
+    if gate is not None:
+        expect(gate_section).to_be_visible()
+        expected_delta = comparison["delta"]["file_bytes"]
+        expect(gate_section.locator("#byte-growth-verdict")).to_have_text("Passed" if gate["passed"] else "Exceeded")
+        expect(gate_section.locator("#byte-growth-limit")).to_have_text(str(gate["limit_bytes"]))
+        expect(gate_section.locator("#byte-growth-delta")).to_have_text(f"+{expected_delta}" if expected_delta > 0 else str(expected_delta))
+        assert gate["passed"] == (expected_delta <= gate["limit_bytes"])
+        assert gate_section.locator("dt").all_text_contents() == ["Maximum permitted growth (bytes)", "Actual net change (bytes)"]
+        assert gate_section.locator("dt,dd").evaluate_all("cells => cells.every(el => el.scrollWidth <= el.clientWidth + 1)")
+        assert gate_section.bounding_box()["y"] < page.locator("#changes-title").bounding_box()["y"]
+        expect(gate_section.locator("a,button,input,[tabindex]")).to_have_count(0)
     for heading, group in zip(HEADINGS, GROUPS):
         section = page.locator(f'section[aria-labelledby="{heading}"]')
         expect(section).to_have_count(1)
@@ -142,7 +156,7 @@ def assert_dom(page, comparison, appearance):
     expect(page.locator("script,img,svg,iframe,object,embed,link,form")).to_have_count(0)
     ids = page.locator("[id]").evaluate_all("nodes => nodes.map(el => el.id)")
     assert len(ids) == len(set(ids))
-    ratios = page.evaluate(CONTRAST_JS, "h1,h2,h3,.eyebrow,.lead,.scope,.hint,.path-note,.notes p,.metric-values dt,.metric-values dd,.count-card dt,.count-card dd,.record-values dt,.record-values dd,.path,.side-label,thead th,.empty-note,.jump a,.section-return a")
+    ratios = page.evaluate(CONTRAST_JS, "h1,h2,h3,.eyebrow,.lead,.scope,.hint,.path-note,.notes p,.metric-values dt,.metric-values dd,#byte-growth-verdict,.count-card dt,.count-card dd,.record-values dt,.record-values dd,.path,.side-label,thead th,.empty-note,.jump a,.section-return a")
     assert ratios and all(v >= 4.5 for _, v in ratios), ratios
     return min(v for _, v in ratios)
 
@@ -222,13 +236,36 @@ def main():
     browser_options = {"executable_path": str(args.chromium_executable.resolve())} if args.chromium_executable else {}
     if args.screenshots:
         args.screenshots.mkdir(parents=True, exist_ok=True)
-    views = jumps = notes = 0
+    views = jumps = notes = gate_views = 0
     minimum = {"light": 100.0, "dark": 100.0, "print": 100.0}
     with tempfile.TemporaryDirectory(prefix="inventory-comparison-html-") as tmp, sync_playwright() as pw:
         base = Path(tmp).resolve()
         caller, cases = fixtures(base)
+        # Extend, never replace, the original HTML cases. Exercise both
+        # equality and one-byte-over on real mixed-format reports; shrink,
+        # empty/equal zero and exact widened metadata also reach the DOM.
+        by_label = {label: (before, after) for label, before, after, _ in cases}
+        def growing_pair(label):
+            first, second = by_label[label]
+            delta = contract.invoke(caller, first, second)[0]["delta"]["file_bytes"]
+            assert delta != 0
+            return (first, second, delta) if delta > 0 else (second, first, -delta)
+        first, second, growth = growing_pair("scope-3")
+        wide_first, wide_second, wide_growth = growing_pair("synthetic-wide-bytes-format")
+        assert wide_growth > contract.U64_MAX
+        zero_first, zero_second = by_label["zero-3"]
+        cases = [(label, before, after, exact, None) for label, before, after, exact in cases]
+        cases.extend([
+            ("growth-equal", first, second, None, growth),
+            ("growth-exceeded", first, second, None, growth - 1),
+            ("growth-shrink", second, first, None, 0),
+            ("growth-zero", zero_first, zero_second, None, 0),
+            ("growth-wide-equal", wide_first, wide_second, None, wide_growth),
+            ("growth-wide-exceeded", wide_first, wide_second, None, wide_growth - 1),
+            ("growth-max-limit", wide_first, wide_second, None, 20000 * contract.U64_MAX),
+        ])
         browser = pw.chromium.launch(**browser_options)
-        for index, (label, before, after, exact) in enumerate(cases):
+        for index, (label, before, after, exact, limit) in enumerate(cases):
             untouched = contract.snapshot(base)
             comparison, _ = contract.invoke(caller, before, after)
             if exact:
@@ -242,6 +279,13 @@ def main():
             if label.startswith("zero-"):
                 assert len(comparison["selected_formats"]) >= 1 and not any(comparison[k] for k in GROUPS)
                 assert all(v == 0 for v in comparison["delta"].values())
+            if limit is not None:
+                passed = comparison["delta"]["file_bytes"] <= limit
+                expected = dict(comparison, byte_growth_gate={"limit_bytes": limit, "passed": passed})
+                comparison, _ = contract.invoke(caller, before, after, 0 if passed else 1,
+                                                ("--max-byte-growth", str(limit)))
+                assert comparison == expected
+                assert passed == ("exceeded" not in label)
             html = contract.invoke_html(caller, before, after, comparison)
             assert html == contract.invoke_html(caller, before, after, comparison, form="before")
             assert str(base).encode() not in html and before.name.encode() not in html and after.name.encode() not in html
@@ -274,9 +318,10 @@ def main():
                     assert requests == [url] and not errors and not dialogs, (requests, errors, dialogs)
                     page.close()
                     views += 1
+                    gate_views += int(limit is not None)
             assert contract.snapshot(base) == rendered_snapshot and output.read_bytes() == html
         browser.close()
-        print(f"PASS: {len(cases)} actual comparator states, {views} Chromium {browser.version} screens + light print; {jumps} native keyboard/touch/click section jumps, {notes} literal accessible row-header notes, exact values and order, 1000 full rows, contrast {minimum}, no requests/writes")
+        print(f"PASS: {len(cases)} actual comparator states, {views} Chromium {browser.version} screens + light print ({gate_views} gated); {jumps} native keyboard/touch/click section jumps, {notes} literal accessible row-header notes, exact values and order, 1000 full rows, contrast {minimum}, no requests/writes")
 
 
 if __name__ == "__main__":
