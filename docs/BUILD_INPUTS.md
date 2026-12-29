@@ -130,6 +130,12 @@ For basename-keyed build inputs, include the valueless
 (including extensions) in the completed selected inventory. The JSON status
 check reconciles the exact conflicting path set; partial scans suppress
 this rule. Full-relative-path case checks remain independent.
+For a project-specific UTF-8 relative asset-key field, add
+`["--max-relative-path-bytes", "96"]` to the root options. This checks
+raw reported relative-key bytes including separators and extension, not
+root or OS path-length limits. Observed partial paths can still warn; the
+scan remains incomplete. The JSON report checker reconciles the exact
+expected finding paths.
 No shell is used to invoke the scanner. See the [budget guide](BUDGETS.md).
 
 ### Reports and exit status

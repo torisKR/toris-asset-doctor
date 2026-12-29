@@ -140,6 +140,12 @@ exact case-sensitive filename conflict (extension included) per path; this
 is independent of full-path case collision checks. See the
 [filename uniqueness guide](BUDGETS.md#optional-exact-filename-uniqueness).
 
+For a custom UTF-8 relative asset-key byte budget, include
+`--max-relative-path-bytes` and a chosen positive value (e.g. `96`)
+as separate `scan-options` lines. The optional policy checks the
+reported relative path label, not the OS path length. See the
+[relative key budget guide](BUDGETS.md#optional-utf-8-relative-asset-key-budget).
+
 The action exposes two step outputs:
 
 - `exit-code`: `0` (complete, no findings), `1` (complete with findings), or

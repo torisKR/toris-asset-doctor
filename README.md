@@ -119,6 +119,8 @@ To budget reported file bytes for one selected format, use e.g. `--webp --max-fo
 
 To require a specific selected format even if other images are present, use `--require-format png`, `--jpeg --require-format jpeg` or `--webp --require-format webp`. A completed inventory with no successful metadata records of that format adds `ASSET_REQUIRED_FORMAT_MISSING`. It accepts one lowercase value and never enables a new format implicitly. See the [selected-format requirement guide](docs/BUDGETS.md#optional-selected-format-requirement).
 
+If a project stores relative asset keys in a custom UTF-8 field with an explicit byte budget, use the optional [relative asset-key budget](docs/BUDGETS.md#optional-utf-8-relative-asset-key-budget), e.g. `--max-relative-path-bytes 96`. It counts the raw reported relative path, including separators and extension, not the supplied root or an OS path-length limit.
+
 For GitHub Actions and projects with multiple asset inputs, see the [build-input guide](docs/BUILD_INPUTS.md).
 
 ### Scan scope and safety

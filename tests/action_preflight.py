@@ -602,6 +602,63 @@ def run_unique_filename_wrapper_cases():
         print(f"{len(cases)} unique-filename wrapper cases passed; exact CLI reports and statuses.")
 
 
+def run_relative_key_budget_wrapper_cases():
+    with tempfile.TemporaryDirectory(prefix="asset-workflow-relative-key-") as name:
+        sandbox=Path(name).resolve()
+        workspace,temp=sandbox/"Caller project",sandbox/"Runner temp"
+        workspace.mkdir();temp.mkdir()
+        root="-Assets $(literal)"
+        for dest,fixture in (
+            ("a/漢.png",SOURCE/"examples/demo/clean/gem.png"),
+            ("b/🙂.png",SOURCE/"examples/demo/clean/gem.png"),
+            ("c/写真.jpg",SOURCE/"tests/fixtures/jpeg/orientation-6.jpg"),
+            ("d/絵.webp",SOURCE/"tests/fixtures/webp/aligned.webp"),
+            ("z/deep/late.png",SOURCE/"examples/demo/clean/tile.png"),
+        ):
+            path=workspace/root/dest;path.parent.mkdir(parents=True,exist_ok=True);shutil.copyfile(fixture,path)
+        before=snapshot(workspace)
+        flag="--max-relative-path-bytes"
+        cases=[
+            ("json",[flag,"18446744073709551615"],0,0),
+            ("json",[flag,"9"],1,2),
+            ("json",[flag,"9","--jpeg","--webp"],1,4),
+            ("totals",[flag,"9","--require-unique-filenames","--max-format-total-file-bytes","png:1"],1,None),
+            ("html",[flag,"9","--max-depth","1"],2,None),
+            ("json",[flag,"9","--max-depth","1"],2,1),
+            ("json",[flag,"0"],2,None),
+            ("json",[flag,"9",flag,"10"],2,None),
+        ]
+        for i,(fmt,options,status,count) in enumerate(cases):
+            output=sandbox/f"key-output-{i}"
+            env=dict(os.environ,GITHUB_OUTPUT=str(output),GITHUB_WORKSPACE=str(workspace),
+                     RUNNER_TEMP=str(temp),ASSET_DOCTOR_ACTION_PATH=str(ACTION),
+                     CARGO_BUILD_TARGET="inapplicable-app-target",ASSET_DOCTOR_ROOT=root,
+                     ASSET_DOCTOR_FORMAT=fmt,ASSET_DOCTOR_REQUIRE="true",
+                     ASSET_DOCTOR_OPTIONS="\n".join(options))
+            if os.name=="nt":env["RUNNER_OS"]="Windows"
+            proc=subprocess.run(["bash",str(ACTION/"preflight.sh")],cwd=workspace,
+                                env=env,capture_output=True,check=False)
+            actual=direct(workspace,root,fmt,True,options)
+            assert proc.returncode==0 and actual.returncode==status,(i,proc.stderr,actual.stderr)
+            values=dict(line.split("=",1) for line in output.read_text().splitlines())
+            assert values["exit-code"]==str(status)
+            if actual.stdout:
+                path=Path(values["report-path"])
+                assert path.is_absolute() and path.resolve().is_relative_to(temp.resolve())
+                assert path.read_bytes()==actual.stdout
+                assert proc.stdout==(actual.stdout if fmt in ("summary","totals") else b"")
+                if count is not None:
+                    doc=json.loads(actual.stdout)
+                    assert sum(i["code"]=="ASSET_RELATIVE_PATH_BYTES_LARGE" for i in doc["issues"])==count
+            else:
+                assert status==2 and values=={"exit-code":"2"} and not proc.stdout
+                assert actual.stderr and actual.stderr in proc.stderr, (
+                    i,len(actual.stderr),len(proc.stderr),b"offline source build failed." in proc.stderr
+                )
+            assert snapshot(workspace)==before
+        print(f"{len(cases)} relative-key budget wrapper cases passed; exact CLI reports and statuses.")
+
+
 def verify_hosted():
     # These values are supplied by the actual composite steps in ci.yml.
     # `outcome` (not `conclusion`) proves expected nonzero gates failed.
@@ -670,5 +727,6 @@ if __name__ == "__main__":
         run_format_total_bytes_wrapper_cases()
         run_totals_wrapper_cases()
         run_unique_filename_wrapper_cases()
+        run_relative_key_budget_wrapper_cases()
     else:
         sys.exit("Usage: python tests/action_preflight.py [--prepare-hosted|--verify-hosted]")
