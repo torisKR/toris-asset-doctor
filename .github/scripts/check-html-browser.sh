@@ -72,3 +72,5 @@ fi
 "$python" -B tests/html_inventory_compare.py --chromium-executable "$browser"
 
 "$python" -B tests/html_format_total_file_bytes.py --chromium-executable "$browser"
+
+"$python" -B tests/html_unique_filenames.py --chromium-executable "$browser"

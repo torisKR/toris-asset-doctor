@@ -14,7 +14,7 @@ import unicodedata
 SUFFIX = {"json": "json", "html": "html", "summary": "txt"}
 # This example accepts only scan options documented at this source revision.
 # The scanner remains authoritative for numeric ranges and policy interactions.
-FLAG_OPTIONS = {"--jpeg", "--webp", "--power-of-two", "--lowercase-paths"}
+FLAG_OPTIONS = {"--jpeg", "--webp", "--power-of-two", "--lowercase-paths", "--require-unique-filenames"}
 FORMAT_OPTION = "--require-format"
 FORMAT_BUDGET_OPTION = "--max-format-total-file-bytes"
 FORMAT_VALUES = {"png", "jpeg", "webp"}
@@ -218,6 +218,41 @@ def format_budget_matches(report, schema, options):
                     for issue in findings))
 
 
+def unique_filename_matches(report, schema, options):
+    # Reconcile exact literal filename findings using reported metadata only.
+    formats = ["png"] + [fmt for fmt in ("jpeg", "webp") if f"--{fmt}" in options]
+    if schema == 4 and report.get("selected_formats") != formats:
+        return False
+    groups = {}
+    paths = set()
+    for record in report["assets"]:
+        if not isinstance(record, dict):
+            return False
+        fmt = record.get("format") if schema != 1 else "png"
+        path = record.get("path")
+        if (fmt not in formats or (schema == 1 and "format" in record)
+                or not isinstance(path, str) or not path
+                or any(part in ("", ".", "..") for part in path.split("/"))
+                or path in paths
+                or any(type(record.get(key)) is not int or record[key] <= 0
+                       for key in ("width", "height", "bytes"))):
+            return False
+        paths.add(path)
+        groups.setdefault(path.rsplit("/", 1)[-1], []).append(path)
+    expected = {path for group in groups.values() if len(group) > 1 for path in group}
+    if not report["complete"]:
+        expected.clear()
+    observed = set()
+    for issue in report["issues"]:
+        if isinstance(issue, dict) and issue.get("code") == "ASSET_FILENAME_COLLISION":
+            path = issue.get("path")
+            if (issue.get("severity") != "warning" or not isinstance(path, str)
+                    or path in observed):
+                return False
+            observed.add(path)
+    return observed == expected
+
+
 def json_matches_status(path, code, job):
     report = read_json(path)
     schema = 4 if "--webp" in job["options"] else 3 if "--jpeg" in job["options"] else 1
@@ -226,6 +261,8 @@ def json_matches_status(path, code, job):
             or not isinstance(report.get("assets"), list) or not isinstance(report.get("issues"), list)):
         return False
     if FORMAT_BUDGET_OPTION in job["options"] and not format_budget_matches(report, schema, job["options"]):
+        return False
+    if "--require-unique-filenames" in job["options"] and not unique_filename_matches(report, schema, job["options"]):
         return False
     if code == 0:
         minimum = int(job["require_assets"])

@@ -35,6 +35,7 @@ Examples:
   toris-asset-doctor scan ./tiles --exact-dimensions 64x32
   toris-asset-doctor scan ./textures --power-of-two
   toris-asset-doctor scan ./textures --lowercase-paths
+  toris-asset-doctor scan ./textures --require-unique-filenames --webp --json
   toris-asset-doctor scan ./assets --jpeg --max-total-file-bytes 52428800
   toris-asset-doctor scan ./textures --webp --max-format-total-file-bytes webp:10485760
   toris-asset-doctor scan ./textures --webp --max-total-image-pixels 104857600
@@ -66,6 +67,7 @@ Options:
   --exact-dimensions WxH Review encoded sizes different from W by H (opt-in).
   --power-of-two      Review encoded sides that are not powers of two (opt-in).
   --lowercase-paths   Review ASCII uppercase letters in relative asset paths (opt-in).
+  --require-unique-filenames Review exact duplicate filenames (including extension) in completed inventories.
   -h, --help         Show this help.
   -V, --version      Show the version.
   --                 Treat the following argument as a literal path.
@@ -260,6 +262,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
     let mut exact_dimensions = None;
     let mut power_of_two = false;
     let mut lowercase_paths = false;
+    let mut require_unique_filenames = false;
     let mut seen_entries = false;
     let mut seen_depth = false;
     let mut literal = false;
@@ -429,6 +432,10 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
                     lowercase_paths = true;
                     continue;
                 }
+                Some("--require-unique-filenames") if !require_unique_filenames => {
+                    require_unique_filenames = true;
+                    continue;
+                }
                 Some(
                     "--json"
                     | "--html"
@@ -454,7 +461,8 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
                     | "--aspect-ratio"
                     | "--exact-dimensions"
                     | "--power-of-two"
-                    | "--lowercase-paths",
+                    | "--lowercase-paths"
+                    | "--require-unique-filenames",
                 ) => {
                     return Err(usage_error("Duplicate option."));
                 }
@@ -550,6 +558,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
             exact_dimensions,
             power_of_two,
             lowercase_paths,
+            require_unique_filenames,
         },
         flags,
     })
@@ -845,6 +854,8 @@ fn scan_and_report(
     if let Some(issue) = crate::policy::evaluate_required_format(&report, budgets) {
         report.issues.push(issue);
     }
+    let filename_conflicts = crate::policy::evaluate_unique_filenames(&report, budgets);
+    report.issues.extend(filename_conflicts);
     // Only a completed scan can establish that its selected inventory is
     // empty. An incomplete scan already fails with exit 2 and must not imply
     // that no image metadata exists outside the observed subset.

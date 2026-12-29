@@ -408,6 +408,35 @@ An incomplete scan may warn for its observed records while still exiting 2.
 The HTML settings panel lists the enabled flag. JSON schema and default
 reports are unchanged.
 
+## Optional exact filename uniqueness
+
+If a project uses a flat output folder or keys its texture inventory by the
+filename alone, two different directories can produce the same key. Enable
+this project-specific review only when that convention is intentional:
+
+```sh
+toris-asset-doctor scan "My Game/Textures" --jpeg --webp --require-unique-filenames --json
+```
+
+The valueless flag compares the literal final component of every successfully
+inventoried selected relative path, including its extension, **case-sensitively**.
+For example, `ui/icon.png` and `items/icon.png` each receive one
+`ASSET_FILENAME_COLLISION` warning. `icon.png` and `Icon.png`, or
+`icon.png` and `icon.webp`, are distinct under this rule. Unicode spelling is
+not normalized. There is one finding per distinct conflicting path, not
+one per pair; the message records the size of the group.
+
+This is not a general loader simulation, stem-only check, path case-fold
+check, or requirement of any engine. Hierarchical loaders often use different
+relative paths as different asset keys and do not need this policy. The
+existing full-relative-path case collision and optional lowercase checks
+remain independent, including on incomplete scans. Invalid, skipped or
+unselected assets do not participate; an incomplete scan never produces a
+final filename collision finding and still exits 2. The scanner does not
+read image contents, flatten directories, rename files or rewrite references
+to check this convention. JSON schema and default reports remain unchanged.
+The HTML settings panel lists the enabled flag.
+
 These are **review thresholds**, not engine limits, platform certification,
 decoded-pixel or GPU-memory estimates. JPEG dimensions are encoded, not
 EXIF-oriented. File bytes are metadata from disk, not installed size;

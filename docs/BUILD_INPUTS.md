@@ -125,6 +125,11 @@ the scanner checks the u64 range and format opt-in. A zero subtotal passes,
 and incomplete scans make no final selected-format byte-budget finding.
 The JSON status check reconciles the optional rule with the reported byte
 sum and root finding. Whole-inventory and presence rules remain independent.
+For basename-keyed build inputs, include the valueless
+`--require-unique-filenames` flag to review exact case-sensitive filenames
+(including extensions) in the completed selected inventory. The JSON status
+check reconciles the exact conflicting path set; partial scans suppress
+this rule. Full-relative-path case checks remain independent.
 No shell is used to invoke the scanner. See the [budget guide](BUDGETS.md).
 
 ### Reports and exit status
