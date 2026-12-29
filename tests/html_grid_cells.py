@@ -61,6 +61,10 @@ def cases(base):
         ("missing", ["--dimension-multiple",CELL,FLAG,"8"],2,{"--dimension-multiple":CELL,FLAG:"8"}),
         ("equal", ["--dimension-multiple","1x1",FLAG,"18446744073709551615"],0,{"--dimension-multiple":"1x1",FLAG:"18446744073709551615"}),
         ("rank", ["--dimension-multiple",CELL,FLAG,"8"],1,{"--dimension-multiple":CELL,FLAG:"8"}),
+        ("mixed", ["--jpeg","--webp","--dimension-multiple",CELL,FLAG,"8","--max-relative-path-bytes","8","--require-unique-filenames"],1,
+         {"--dimension-multiple":CELL,FLAG:"8","--max-relative-path-bytes":"8","--require-unique-filenames":"Enabled"}),
+        ("partial", ["--max-depth","1","--dimension-multiple",CELL,FLAG,"8","--max-relative-path-bytes","8"],2,
+         {"--max-depth":"1","--dimension-multiple":CELL,FLAG:"8","--max-relative-path-bytes":"8"}),
     ]
 
 
@@ -96,6 +100,10 @@ def main():
             assert [i["path"] for i in actual]==sorted(expected)
             for i in actual:
                 assert i["severity"]=="warning" and f"{expected[i['path']]} potential grid slots" in i["message"]
+            if "--max-relative-path-bytes" in flags:
+                maximum_key=int(flags[flags.index("--max-relative-path-bytes")+1])
+                keys=[i["path"] for i in report["issues"] if i["code"]=="ASSET_RELATIVE_PATH_BYTES_LARGE"]
+                assert keys==sorted(a["path"] for a in report["assets"] if len(a["path"].encode("utf-8"))>maximum_key)
             prior_code=2 if not report["complete"] else int(any(i["code"]!=CODE for i in report["issues"]))
             prior_json=json.loads(run(baseline,base,["scan",name,*previous,"--json"],prior_code))
             assert {**report,"issues":[i for i in report["issues"] if i["code"]!=CODE]}==prior_json
@@ -120,6 +128,8 @@ def main():
                     hint=" ".join(page.locator("#policy-settings-hint").all_text_contents())
                     assert ("potential uniform-grid slots in aligned encoded images, not actual frames" in hint)==enabled
                     assert ("Only observed aligned records are reviewed" in hint)==(enabled and not report["complete"])
+                    assert ("Relative asset-key bytes count raw UTF-8 relative paths" in hint)==("--max-relative-path-bytes" in flags)
+                    assert ("Only observed paths are reviewed" in hint)==("--max-relative-path-bytes" in flags and not report["complete"])
                     assert_detail_rows(page,report);assert_totals(page,report);assert_rankings(page,report);assert_breakdown(page,report)
                     keyboard_and_hover(page,url,theme)
                     jumps+=assert_code_navigation(page,report,url,theme)

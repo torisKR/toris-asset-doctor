@@ -76,3 +76,5 @@ fi
 "$python" -B tests/html_unique_filenames.py --chromium-executable "$browser"
 
 "$python" -B tests/html_grid_cells.py --chromium-executable "$browser"
+
+"$python" -B tests/html_relative_path_bytes.py --chromium-executable "$browser"

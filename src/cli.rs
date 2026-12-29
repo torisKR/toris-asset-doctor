@@ -36,6 +36,7 @@ Examples:
   toris-asset-doctor scan ./tiles --exact-dimensions 64x32
   toris-asset-doctor scan ./textures --power-of-two
   toris-asset-doctor scan ./textures --lowercase-paths
+  toris-asset-doctor scan ./assets --max-relative-path-bytes 96 --json
   toris-asset-doctor scan ./textures --require-unique-filenames --webp --json
   toris-asset-doctor scan ./assets --jpeg --max-total-file-bytes 52428800
   toris-asset-doctor scan ./textures --webp --max-format-total-file-bytes webp:10485760
@@ -69,6 +70,7 @@ Options:
   --exact-dimensions WxH Review encoded sizes different from W by H (opt-in).
   --power-of-two      Review encoded sides that are not powers of two (opt-in).
   --lowercase-paths   Review ASCII uppercase letters in relative asset paths (opt-in).
+  --max-relative-path-bytes N Review relative asset keys over N UTF-8 bytes (opt-in).
   --require-unique-filenames Review exact duplicate filenames (including extension) in completed inventories.
   -h, --help         Show this help.
   -V, --version      Show the version.
@@ -128,7 +130,7 @@ enum Command {
         root: PathBuf,
         format: Format,
         limits: Limits,
-        budgets: Budgets,
+        budgets: Box<Budgets>,
         flags: ScanFlags,
     },
 }
@@ -266,6 +268,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
     let mut exact_dimensions = None;
     let mut power_of_two = false;
     let mut lowercase_paths = false;
+    let mut max_relative_path_bytes = None;
     let mut require_unique_filenames = false;
     let mut seen_entries = false;
     let mut seen_depth = false;
@@ -441,6 +444,14 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
                     lowercase_paths = true;
                     continue;
                 }
+                Some("--max-relative-path-bytes") if max_relative_path_bytes.is_none() => {
+                    max_relative_path_bytes = NonZeroU64::new(budget_value(
+                        args.next(),
+                        "--max-relative-path-bytes",
+                        u64::MAX,
+                    )?);
+                    continue;
+                }
                 Some("--require-unique-filenames") if !require_unique_filenames => {
                     require_unique_filenames = true;
                     continue;
@@ -472,6 +483,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
                     | "--exact-dimensions"
                     | "--power-of-two"
                     | "--lowercase-paths"
+                    | "--max-relative-path-bytes"
                     | "--require-unique-filenames",
                 ) => {
                     return Err(usage_error("Duplicate option."));
@@ -557,7 +569,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
         root: root.unwrap_or_else(|| PathBuf::from(".")),
         format,
         limits,
-        budgets: Budgets {
+        budgets: Box::new(Budgets {
             max_edge_pixels,
             min_edge_pixels: min_edge_budget,
             max_file_bytes: file_budget.unwrap_or(defaults.max_file_bytes),
@@ -574,8 +586,9 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
             exact_dimensions,
             power_of_two,
             lowercase_paths,
+            max_relative_path_bytes,
             require_unique_filenames,
-        },
+        }),
         flags,
     })
 }
@@ -1000,7 +1013,7 @@ mod tests {
         assert_eq!(root, PathBuf::from("한글 assets"));
         assert_eq!(format, Format::Json);
         assert!(!flags.jpeg && !flags.require_assets);
-        assert_eq!(budgets, Budgets::default());
+        assert_eq!(*budgets, Budgets::default());
         assert_eq!(limits.max_depth, 1);
         assert_eq!(limits.max_entries, 20_000);
     }

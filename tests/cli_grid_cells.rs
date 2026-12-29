@@ -375,3 +375,60 @@ fn grid_clean_html_only_setting_and_hint_previous_modes_and_combined_policy() {
         assert!(t.contains("0 error(s), 2 warning(s)") && !t.contains("sheet.png"));
     }
 }
+
+#[test]
+fn actual_grid_and_relative_key_checks_compose_without_changing_prior_findings() {
+    let f = Fixture::new();
+    f.put("catalog/a/漢.png", GEM);
+    f.put("catalog/b/🙂.png", TILE);
+    f.put("catalog/c.jpg", MIS_JPEG);
+    f.put("catalog/z/deep/late.png", TILE);
+    let shared = [
+        "scan",
+        "catalog",
+        "--jpeg",
+        "--dimension-multiple",
+        "8x4",
+        "--json",
+    ];
+    for complete in [true, false] {
+        let mut previous = shared.to_vec();
+        if !complete {
+            previous.extend(["--max-depth", "1"]);
+        }
+        previous.extend(["--max-relative-path-bytes", "9"]);
+        let status = if complete { 1 } else { 2 };
+        let prior = f.report(&previous, status);
+        let mut both = previous.clone();
+        both.extend([FLAG, "8"]);
+        let actual = f.report(&both, status);
+        assert_eq!(actual.matches(CODE).count(), if complete { 2 } else { 1 });
+        assert_eq!(
+            actual.matches("ASSET_RELATIVE_PATH_BYTES_LARGE").count(),
+            if complete { 2 } else { 1 }
+        );
+        assert_eq!(
+            actual.split_once("\"issues\"").unwrap().0,
+            prior.split_once("\"issues\"").unwrap().0
+        );
+        assert!(actual.contains("JPEG_DIMENSION_MISALIGNED"));
+        assert!(actual.contains("10 UTF-8 bytes"));
+        assert!(actual.contains("32 potential grid slots"));
+        let mut reordered = vec![
+            "scan",
+            FLAG,
+            "0008",
+            "--max-relative-path-bytes",
+            "0009",
+            "--json",
+            "--dimension-multiple",
+            "8x4",
+            "--jpeg",
+            "catalog",
+        ];
+        if !complete {
+            reordered.extend(["--max-depth", "1"]);
+        }
+        assert_eq!(f.report(&reordered, status), actual);
+    }
+}

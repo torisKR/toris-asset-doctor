@@ -26,6 +26,7 @@ VALUE_OPTIONS = {
     "--max-edge-pixels": None,
     "--min-edge-pixels": None,
     "--max-file-bytes": None,
+    "--max-relative-path-bytes": None,
     "--max-image-pixels": None,
     "--max-total-file-bytes": None,
     "--max-total-image-pixels": None,
@@ -292,6 +293,38 @@ def grid_budget_matches(report, schema, options):
     return observed == expected
 
 
+def relative_key_budget_matches(report, schema, options):
+    maximum = int(options[options.index("--max-relative-path-bytes") + 1].lstrip("0"))
+    formats = ["png"] + [fmt for fmt in ("jpeg", "webp") if f"--{fmt}" in options]
+    if (not 1 <= maximum <= (1 << 64) - 1
+            or (schema == 4 and report.get("selected_formats") != formats)):
+        return False
+    paths = set()
+    expected = set()
+    for asset in report["assets"]:
+        if not isinstance(asset, dict):
+            return False
+        fmt = asset.get("format") if schema != 1 else "png"
+        path = asset.get("path")
+        if (fmt not in formats or (schema == 1 and "format" in asset)
+                or not isinstance(path, str) or not path or path in paths
+                or any(part in ("", ".", "..") for part in path.split("/"))
+                or any(type(asset.get(key)) is not int or asset[key] <= 0
+                       for key in ("width", "height", "bytes"))):
+            return False
+        paths.add(path)
+        if len(path.encode("utf-8")) > maximum:
+            expected.add(path)
+    observed = set()
+    for issue in report["issues"]:
+        if isinstance(issue, dict) and issue.get("code") == "ASSET_RELATIVE_PATH_BYTES_LARGE":
+            path = issue.get("path")
+            if (issue.get("severity") != "warning" or not isinstance(path, str) or path in observed):
+                return False
+            observed.add(path)
+    return observed == expected
+
+
 def json_matches_status(path, code, job):
     report = read_json(path)
     schema = 4 if "--webp" in job["options"] else 3 if "--jpeg" in job["options"] else 1
@@ -304,6 +337,8 @@ def json_matches_status(path, code, job):
     if "--require-unique-filenames" in job["options"] and not unique_filename_matches(report, schema, job["options"]):
         return False
     if "--max-grid-cells" in job["options"] and not grid_budget_matches(report, schema, job["options"]):
+        return False
+    if "--max-relative-path-bytes" in job["options"] and not relative_key_budget_matches(report, schema, job["options"]):
         return False
     if code == 0:
         minimum = int(job["require_assets"])

@@ -135,6 +135,13 @@ For regular-grid sprite sheets, an options array can include
 explicit cell dimensions, checks only aligned observed selected records
 and is a potential uniform-grid slot budget, not an animation frame count.
 The JSON report check reconciles the exact grid-budget finding path set.
+
+For a project-specific UTF-8 relative asset-key field, add
+`["--max-relative-path-bytes", "96"]` to the root options. This checks
+raw reported relative-key bytes including separators and extension, not
+root or OS path-length limits. Observed partial paths can still warn; the
+scan remains incomplete. The JSON report checker reconciles the exact
+expected finding paths.
 No shell is used to invoke the scanner. See the [budget guide](BUDGETS.md).
 
 ### Reports and exit status
