@@ -20,12 +20,24 @@ cargo run --locked --offline -- scan examples/demo/oversized
 ```sh
 cargo install --path . --locked --offline
 toris-asset-doctor --version
-toris-asset-doctor scan examples/demo/clean
-toris-asset-doctor scan "My Game/Assets"
-toris-asset-doctor scan "My Game/Assets" --json
+toris-asset-doctor scan examples/demo/clean --require-assets
 ```
 
-`"My Game/Assets"` を実際の素材フォルダーのパスに置き換えてください。ここではソースからのインストール方法を案内しています。
+`"My Game/Assets"` を実際の素材フォルダーのパスに置き換えてください。ここではソースからのインストール方法を案内しています。確認したい形式に応じてコマンドを選びます。既定では PNG のみが対象です。
+
+PNG のみを確認する場合：
+
+```sh
+toris-asset-doctor scan "My Game/Assets" --require-assets
+```
+
+JPEG や静止 WebP を確認する場合は、必要な形式のオプションを追加します。次の例は 3 形式すべてを対象にします。
+
+```sh
+toris-asset-doctor scan "My Game/Assets" --jpeg --webp --require-assets
+```
+
+`--require-assets` を指定すると、完了したスキャンで選択形式のメタデータが 1 件も読み取れなかった場合に終了コード **1** になります。各選択形式が必ず存在することを求めるものではありません。意図的に空の一覧を許容する場合のみ省略してください。出力されたメタデータ件数を確認し、ファイルごとの詳細が必要なら選んだコマンドに `--json` を追加します。
 
 別のプロジェクトの場合は実際の絶対パスを指定するか、そのプロジェクトでターミナルを開いて `./Assets` をスキャンしてください。指定パスに `..` やシンボリックリンク、リパースポイントが含まれる場合は拒否されます。
 

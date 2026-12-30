@@ -20,12 +20,24 @@ Le premier dossier contient deux PNG valides : code de sortie attendu 0. Le deux
 ```sh
 cargo install --path . --locked --offline
 toris-asset-doctor --version
-toris-asset-doctor scan examples/demo/clean
-toris-asset-doctor scan "My Game/Assets"
-toris-asset-doctor scan "My Game/Assets" --json
+toris-asset-doctor scan examples/demo/clean --require-assets
 ```
 
-Remplacez `"My Game/Assets"` par le chemin de votre dossier. Cette page explique l'installation à partir du code source.
+Remplacez `"My Game/Assets"` par le chemin de votre dossier. Cette page explique l'installation à partir du code source. Choisissez la commande selon les formats à analyser : par défaut, seuls les PNG sont pris en compte.
+
+Pour analyser uniquement les PNG :
+
+```sh
+toris-asset-doctor scan "My Game/Assets" --require-assets
+```
+
+Pour analyser les JPEG ou les WebP statiques, ajoutez les options des formats voulus. Cet exemple analyse les trois formats :
+
+```sh
+toris-asset-doctor scan "My Game/Assets" --jpeg --webp --require-assets
+```
+
+Avec `--require-assets`, une analyse terminée renvoie le code **1** si aucune métadonnée des formats sélectionnés n'a pu être lue. Cette option n'exige pas la présence de chaque format sélectionné. Ne l'omettez que si un inventaire vide est intentionnel. Vérifiez le nombre de métadonnées affiché ; ajoutez `--json` à la commande choisie pour obtenir les détails par fichier.
 
 Pour un autre projet, indiquez son chemin absolu réel ou ouvrez un terminal dans ce projet puis analysez `./Assets`. Un chemin racine contenant `..`, un lien symbolique ou un point d'analyse NTFS (reparse point) est refusé.
 

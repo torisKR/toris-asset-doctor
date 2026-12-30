@@ -47,12 +47,24 @@ python3 -B examples/ci/verify_atlas_pair.py examples/atlas-pair/atlas.png exampl
 ```sh
 cargo install --path . --locked --offline
 toris-asset-doctor --version
-toris-asset-doctor scan examples/demo/clean
-toris-asset-doctor scan "My Game/Assets"
-toris-asset-doctor scan "My Game/Assets" --json
+toris-asset-doctor scan examples/demo/clean --require-assets
 ```
 
-`"My Game/Assets"`를 실제 에셋 폴더로 바꾸세요. 현재 소스 설치 방법을 제공합니다.
+`"My Game/Assets"`를 실제 에셋 폴더로 바꾸세요. 현재 소스 설치 방법을 제공합니다. 검사할 형식에 맞게 아래 명령 중 하나를 선택하세요. 기본 검사는 PNG만 확인합니다.
+
+PNG만 검사하는 경우:
+
+```sh
+toris-asset-doctor scan "My Game/Assets" --require-assets
+```
+
+JPEG 또는 정적 WebP도 검사하려면 필요한 형식의 옵션을 추가하세요. 아래는 세 형식을 모두 검사하는 예입니다.
+
+```sh
+toris-asset-doctor scan "My Game/Assets" --jpeg --webp --require-assets
+```
+
+`--require-assets`는 검사가 완료됐는데 선택한 형식에서 읽어 낸 메타데이터가 한 건도 없으면 종료 코드 **1**을 반환합니다. 선택한 모든 형식의 존재를 각각 보장하지는 않습니다. 빈 목록이 의도된 경우에만 생략하세요. 출력된 메타데이터 수를 확인하고, 파일별 상세 정보가 필요하면 선택한 명령에 `--json`을 추가하세요.
 
 다른 프로젝트라면 실제 절대 경로를 지정하거나 해당 프로젝트에서 터미널을 열고 `./Assets`를 검사하세요. 지정 경로의 `..` 및 심볼릭 링크나 리파스 포인트가 포함된 루트 경로는 거부합니다.
 

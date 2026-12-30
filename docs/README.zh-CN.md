@@ -20,12 +20,24 @@ cargo run --locked --offline -- scan examples/demo/oversized
 ```sh
 cargo install --path . --locked --offline
 toris-asset-doctor --version
-toris-asset-doctor scan examples/demo/clean
-toris-asset-doctor scan "My Game/Assets"
-toris-asset-doctor scan "My Game/Assets" --json
+toris-asset-doctor scan examples/demo/clean --require-assets
 ```
 
-将 `"My Game/Assets"` 替换为实际的资源目录。这里提供从源码安装的方法。
+将 `"My Game/Assets"` 替换为实际的资源目录。这里提供从源码安装的方法。请根据需要检查的格式选用以下命令，默认仅检查 PNG。
+
+仅检查 PNG：
+
+```sh
+toris-asset-doctor scan "My Game/Assets" --require-assets
+```
+
+如需检查 JPEG 或静态 WebP，请添加所需格式的选项。以下示例检查全部三种格式：
+
+```sh
+toris-asset-doctor scan "My Game/Assets" --jpeg --webp --require-assets
+```
+
+指定 `--require-assets` 后，如果扫描已完成但未成功读取任何所选格式的元数据，则退出码为 **1**。此选项不要求每种所选格式都必须存在。仅在有意允许清单为空时省略该选项。请查看输出的元数据数量；如需逐文件详细信息，可在所选命令中添加 `--json`。
 
 如果资源位于另一个项目，请指定实际绝对路径，或者在该项目中打开终端并扫描 `./Assets`。根路径中包含 `..`、符号链接或重解析点时会被拒绝。
 
