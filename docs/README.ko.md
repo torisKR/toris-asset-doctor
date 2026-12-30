@@ -4,16 +4,30 @@
 
 [English](../README.md) · 한국어 · [日本語](README.ja.md) · [简体中文](README.zh-CN.md) · [Français](README.fr.md)
 
-## 1. 예제부터 실행하기
+## 1. 모바일 텍스처 크기 문제를 예제로 확인하기
 
-[Rust와 Cargo](https://rustup.rs/) 1.85 이상 및 네이티브 링커가 필요합니다. 소스의 `Cargo.toml`이 있는 폴더에서 터미널을 열고 다음 명령을 실행하세요.
+[Godot 공식 문서](https://docs.godotengine.org/en/stable/tutorials/3d/3d_rendering_limitations.html#texture-size-limits)는 일반적인 모바일 환경의 텍스처 한계로 4,096px을 안내합니다. 실제 타깃의 기준을 선택하세요. 이 합성 예제는 한 변이 설정한 기준보다 1px 큰 PNG를 찾는 로컬 메타데이터 검사이며, 엔진 임포트나 플랫폼 호환성을 판정하는 도구는 아닙니다.
+
+Git, [Rust와 Cargo](https://rustup.rs/) 1.85 이상 및 네이티브 링커가 필요합니다. Bash 터미널(Windows는 Git Bash, 실행 파일에는 `.exe` 확장자)에서 실행하세요.
 
 ```sh
-cargo run --locked --offline -- scan examples/demo/clean
-cargo run --locked --offline -- scan examples/demo/oversized
+git clone https://github.com/torisKR/toris-asset-doctor.git
+cd toris-asset-doctor
+cargo build --release --locked --offline
+./target/release/toris-asset-doctor scan examples/demo/clean --require-assets
 ```
 
-첫 번째 폴더의 정상 예제 PNG 두 장은 종료 코드 0, 두 번째 폴더의 4097 × 8 PNG는 크기 경고와 종료 코드 1이 나와야 합니다.
+정상 PNG 두 장의 메타데이터에서 발견 항목 없음, 종료 코드 **0**이 나옵니다. 다음 명령을 별도로 실행하세요.
+
+```sh
+./target/release/toris-asset-doctor scan examples/demo/oversized --max-edge-pixels 4096 --require-assets --html > asset-report.html
+```
+
+`banner.png`(4097 × 8px)에 `PNG_DIMENSION_LARGE` 경고가 1건 발생하여 종료 코드 **1**입니다. 의도된 예제 실패이며 `asset-report.html`이 생성됩니다. 로컬 브라우저에서 파일을 열어 확인하세요.
+
+![실제 합성 HTML 보고서에서 banner.png의 크기 초과 경고를 보여 주는 Findings 영역](mobile-texture-findings.png)
+
+[복사 가능한 GitHub Actions 예제](../README.md#put-this-check-on-pull-requests)는 PR에서 동일한 기준을 검사하고 실패 상태를 유지하면서 선택적으로 HTML 보고서만 저장합니다. 실제 보고서의 상대 파일명과 메타데이터를 볼 수 있는 권한 범위를 확인한 뒤 아티팩트 저장을 사용하세요.
 
 ## 2. 설치하고 내 프로젝트 확인하기
 
