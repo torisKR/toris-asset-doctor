@@ -8,18 +8,30 @@ English · [한국어](docs/README.ko.md) · [日本語](docs/README.ja.md) · [
 
 Rust 1.85+ · MIT · No third-party Rust dependencies
 
-## Try it on sample artwork first
+## Catch an oversized mobile texture before import
 
-You need [Rust and Cargo](https://rustup.rs/) 1.85 or newer and a working native linker. In a terminal opened at the source checkout (the directory containing `Cargo.toml`):
+[Godot's texture-size guidance](https://docs.godotengine.org/en/stable/tutorials/3d/3d_rendering_limitations.html#texture-size-limits) describes 4,096 pixels per side as a typical mobile limit. Choose the budget for your actual target; this original synthetic example catches a PNG that is one pixel wider than a 4,096-pixel budget. It measures source metadata, not engine import or platform compatibility.
+
+You need Git, [Rust and Cargo](https://rustup.rs/) 1.85 or newer, and a working native linker. In a Bash terminal (Git Bash on Windows; the Windows executable has an `.exe` suffix):
 
 ```sh
-cargo run --locked --offline -- scan examples/demo/clean
-cargo run --locked --offline -- scan examples/demo/oversized
+git clone https://github.com/torisKR/toris-asset-doctor.git
+cd toris-asset-doctor
+cargo build --release --locked --offline
+./target/release/toris-asset-doctor scan examples/demo/clean --require-assets
 ```
 
-The first folder contains two intentionally small, valid PNGs. It should finish with exit code **0**. The second contains a 4097 × 8 PNG, which should trigger a dimension warning and exit **1**. Both examples are original synthetic images included in this project. They are not production artwork.
+That scan finds two valid PNG metadata records, no findings, and exits **0**. Run the following command separately to produce an offline report of the intentional budget violation:
 
-Actual report for the second example (exit code 1):
+```sh
+./target/release/toris-asset-doctor scan examples/demo/oversized --max-edge-pixels 4096 --require-assets --html > asset-report.html
+```
+
+It still writes `asset-report.html`, but exits **1** because `banner.png` is 4097 × 8 pixels. Open that local file in a browser; no server, account or image upload is needed. The image files are not modified.
+
+![Findings panel from the actual synthetic HTML report: one PNG_DIMENSION_LARGE warning for banner.png at 4097 by 8 pixels](docs/mobile-texture-findings.png)
+
+Screenshot of the actual offline report's findings panel. To get the equivalent terminal finding, omit `--html` and the redirection:
 
 ```text
 Toris Asset Doctor | local PNG preflight
@@ -44,6 +56,47 @@ toris-asset-doctor scan "My Game/Assets"
 Replace `"My Game/Assets"` with the real folder path. Quotes keep paths containing spaces together. If the folder is in another project, use its real absolute path, or open a terminal in that project and scan `./Assets`. Parent traversal (`..`) and root paths that contain a symbolic link or reparse point are intentionally rejected. If the installed command is not found, open a new terminal and make sure Cargo's binary directory (normally `.cargo/bin` in your home folder) is on your PATH. You can also keep using `cargo run --locked --offline -- scan ...` directly from the checkout.
 
 The scan is local and read-only. There is no account, API key, upload, project setup or automatic asset rewrite. Source installation is the available method described here; published binaries and package-manager channels are not assumed.
+
+## Put this check on pull requests
+
+Copy this workflow into `.github/workflows/asset-preflight.yml` in your own GitHub repository. Change `Assets/Textures` to the actual source texture directory and review the chosen budget. If you test it in an Asset Doctor checkout, use `examples/demo/clean` for a passing check or `examples/demo/oversized` for the intentional failure shown above.
+
+```yaml
+name: Texture budget
+on: [pull_request]
+permissions:
+  contents: read
+jobs:
+  textures:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.85.0 --profile minimal --no-self-update
+      - id: artwork
+        uses: torisKR/toris-asset-doctor/.github/actions/preflight@a883d69611d5cc94f946418de650cb5a87b10996
+        env:
+          RUSTUP_TOOLCHAIN: '1.85.0'
+        with:
+          root: Assets/Textures
+          report-format: html
+          scan-options: |
+            --max-edge-pixels
+            4096
+      - name: Save the HTML report (optional)
+        if: always() && steps.artwork.outputs.report-path != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: texture-report
+          path: ${{ steps.artwork.outputs.report-path }}
+          if-no-files-found: error
+          retention-days: 7
+```
+
+The action is pinned to a source revision and compiles the tool; it does not download a released binary. The gate fails with exit 1 for findings or exit 2 for an incomplete or invalid scan. The separate artifact step can still save a report the scanner produced after a gate failure. In the workflow run, download `texture-report`, extract it and open the HTML locally. Only enable that artifact upload if its audience may see your relative asset paths, metadata and findings; no artwork is embedded. Removing the optional upload step does not weaken the gate.
+
+See [GitHub Actions integration](docs/GITHUB_ACTION.md) for other report formats and input rules, and [multiple build-input roots](docs/BUILD_INPUTS.md) if your build uses common and target-specific art.
 
 ## What gets checked?
 
