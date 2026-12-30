@@ -44,6 +44,17 @@ Read-only check; no files changed. This is not a full image decoder.
 
 Need to catch a required sprite missing after an export? [Compare against a reviewed sprite baseline](docs/SPRITE_BASELINE.md), even if the remaining files pass the size check.
 
+## Check an exported PNG + JSON atlas pair
+
+A sprite atlas image can pass every image scan while an edited JSON frame extends outside it. For a single-page, unrotated TexturePacker JSON Hash at unit scale, run this Python 3.9+ standard-library-only helper from the checkout:
+
+```sh
+python3 -B examples/ci/verify_atlas_pair.py examples/atlas-pair/atlas.png examples/atlas-pair/valid.json
+python3 -B examples/ci/verify_atlas_pair.py examples/atlas-pair/atlas.png examples/atlas-pair/out-of-bounds.json
+```
+
+Both use one original synthetic PNG: the first exits **0**, the second exits **1** with the second rectangle's right edge at 65 instead of at most 64. No image decoding or packing is performed. [Supported fields, report/exit codes, limitations and alternatives](docs/ATLAS_PAIR.md).
+
 ## Install from source, then scan your own assets
 
 From the same source checkout:

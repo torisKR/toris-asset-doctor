@@ -31,6 +31,17 @@ cargo build --release --locked --offline
 
 남은 이미지가 크기 검사를 통과해도 필수 스프라이트가 누락될 수 있으므로, [검토한 에셋 기준본으로 누락을 검사하는 방법(영문)](SPRITE_BASELINE.md)을 확인하세요.
 
+## PNG + JSON 아틀라스 쌍 검사하기
+
+PNG 파일이 크기 검사를 통과하더라도 JSON 프레임이 이미지 밖으로 벗어날 수 있습니다. 단일 페이지, 회전 없음, 배율 1의 TexturePacker JSON Hash에 대해 Python 3.9 이상(표준 라이브러리만 필요)으로 실행하세요. Windows에서는 필요시 `python`을 사용합니다.
+
+```sh
+python3 -B examples/ci/verify_atlas_pair.py examples/atlas-pair/atlas.png examples/atlas-pair/valid.json
+python3 -B examples/ci/verify_atlas_pair.py examples/atlas-pair/atlas.png examples/atlas-pair/out-of-bounds.json
+```
+
+같은 원본 합성 PNG를 사용하며 첫 검사는 종료 코드 **0**, 두 번째는 오른쪽 경계 65가 실제 폭 64를 초과하여 종료 코드 **1**입니다. 픽셀 디코딩·패킹·엔진 동작 검증이 아닙니다. [지원 범위와 결과·제한·대안 안내(영문)](ATLAS_PAIR.md)를 확인하세요.
+
 ## 2. 설치하고 내 프로젝트 확인하기
 
 ```sh
