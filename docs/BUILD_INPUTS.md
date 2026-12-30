@@ -204,6 +204,8 @@ genuine partial result, a separate command can summarize the observations:
 python3 examples/ci/summarize_preflight.py ../asset-project-reports
 # Only if desired, redirect to a fresh artifact outside the source trees:
 python3 examples/ci/summarize_preflight.py ../asset-project-reports > ../preflight-observed-summary.json
+# Or create a self-contained visual overview from the same checked reports:
+python3 examples/ci/summarize_preflight.py ../asset-project-reports --html > ../preflight-observed-summary.html
 ```
 
 For a reproducible example, run the included all-JSON demo from the source
@@ -230,6 +232,16 @@ The aggregate identifies incomplete root IDs. Finding counts count issue
 records, not unique files. Asset paths, original root paths and free-form
 messages are omitted; inspect the original reports when you need details.
 
+JSON remains the default. Opt into `--html` for an offline overview with
+the same exact observed totals and finding counts, explicit completion/exit
+status, a navigable root overview, and per-root format and finding tables.
+The layout adapts to narrow screens, follows the system light/dark theme and
+prints with a light palette. Root links and return links are ordinary native
+keyboard-operable anchors. No JavaScript, external fonts, network resources,
+asset previews or original path/message text are embedded. Opening the report
+does not scan anything or modify sources. The optional output mode does not
+change the validation, exit code or default JSON.
+
 An incomplete run contains only observed metadata. A zero-record partial
 result is not proof of an empty folder. Summed quantities count each
 observed record in each logical root, including repetitions if roots
@@ -238,11 +250,11 @@ installed size, decoded memory or GPU-memory estimates. The helper does
 not validate full image pixels, actual frames or engine/store rules.
 
 The summary preserves the validated preflight status:
-- Exit **0** with summary JSON: all roots complete, no findings.
-- Exit **1** with summary JSON: complete with findings.
-- Exit **2** with summary JSON: at least one valid partial report; only
+- Exit **0** with summary output: all roots complete, no findings.
+- Exit **1** with summary output: complete with findings.
+- Exit **2** with summary output: at least one valid partial report; only
   observed data is summarized. A partial report never becomes a clean gate.
-- Exit **2** without summary JSON: invalid source or unreadable/inconsistent
+- Exit **2** without summary output: invalid source or unreadable/inconsistent
   report/index, fatal scan, unsupported source format, or size/shape limit
   exceeded. An OS output failure also exits 2 and can interrupt a write;
   shell redirection is not atomic.
@@ -269,8 +281,9 @@ index and canonical JSON leaves, rejects directory/report symbolic links
 and reparse points, never opens source assets or resolves original root/path
 labels, and writes only to stdout. Limits are 64 indexed roots, 1 MiB
 index, 32 MiB per report, 64 MiB total indexed reports, 4096 distinct
-severity/code groups, and 8 MiB result. No output is emitted for input
-refusals.
+severity/code groups, and 8 MiB result in the chosen format (JSON or UTF-8
+HTML). No output is emitted for input or output-size refusals. Keep the
+original individual reports when you need path-level details.
 
 ## Check exact relative keys across overlay roots
 
