@@ -703,6 +703,9 @@ checks; the verifier does not certify package contents or image integrity.
 
 ## Draft named requirements from a reviewed baseline
 
+For a short two-step walkthrough that reproduces a missing sprite export using
+only our bundled synthetic images, see the [sprite baseline recipe](SPRITE_BASELINE.md).
+
 When an app's initial icons, background textures or sprite sheets are already
 organized, manually typing every relative label and encoded dimension into
 a named requirements manifest is error-prone. The optional

@@ -42,6 +42,8 @@ Use --json for per-file dimensions and byte sizes.
 Read-only check; no files changed. This is not a full image decoder.
 ```
 
+Need to catch a required sprite missing after an export? [Compare against a reviewed sprite baseline](docs/SPRITE_BASELINE.md), even if the remaining files pass the size check.
+
 ## Install from source, then scan your own assets
 
 From the same source checkout:
