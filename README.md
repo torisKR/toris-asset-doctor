@@ -62,11 +62,26 @@ From the same source checkout:
 ```sh
 cargo install --path . --locked --offline
 toris-asset-doctor --version
-toris-asset-doctor scan examples/demo/clean
-toris-asset-doctor scan "My Game/Assets"
+toris-asset-doctor scan examples/demo/clean --require-assets
 ```
 
-Replace `"My Game/Assets"` with the real folder path. Quotes keep paths containing spaces together. If the folder is in another project, use its real absolute path, or open a terminal in that project and scan `./Assets`. Parent traversal (`..`) and root paths that contain a symbolic link or reparse point are intentionally rejected. If the installed command is not found, open a new terminal and make sure Cargo's binary directory (normally `.cargo/bin` in your home folder) is on your PATH. You can also keep using `cargo run --locked --offline -- scan ...` directly from the checkout.
+Replace `"My Game/Assets"` with the real folder path. Quotes keep paths containing spaces together. Choose the scan that matches the formats you expect: the default checks only PNG.
+
+For PNG-only assets:
+
+```sh
+toris-asset-doctor scan "My Game/Assets" --require-assets
+```
+
+For JPEG or static WebP assets, add the selector for each format you want to check. This example checks all three formats:
+
+```sh
+toris-asset-doctor scan "My Game/Assets" --jpeg --webp --require-assets
+```
+
+`--require-assets` makes a completed scan with no successfully inspected metadata records in the selected formats exit **1**. It does not require every selected format to be present. Omit it only if an empty inventory is intentional. Check the reported metadata count; add `--json` to the chosen command for per-file details.
+
+If the folder is in another project, use its real absolute path, or open a terminal in that project and scan `./Assets`. Parent traversal (`..`) and root paths that contain a symbolic link or reparse point are intentionally rejected. If the installed command is not found, open a new terminal and make sure Cargo's binary directory (normally `.cargo/bin` in your home folder) is on your PATH. You can also keep using `cargo run --locked --offline -- scan ...` directly from the checkout.
 
 The scan is local and read-only. There is no account, API key, upload, project setup or automatic asset rewrite. Source installation is the available method described here; published binaries and package-manager channels are not assumed.
 
