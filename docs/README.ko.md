@@ -29,6 +29,8 @@ cargo build --release --locked --offline
 
 [복사 가능한 GitHub Actions 예제](../README.md#put-this-check-on-pull-requests)는 PR에서 동일한 기준을 검사하고 실패 상태를 유지하면서 선택적으로 HTML 보고서만 저장합니다. 실제 보고서의 상대 파일명과 메타데이터를 볼 수 있는 권한 범위를 확인한 뒤 아티팩트 저장을 사용하세요.
 
+남은 이미지가 크기 검사를 통과해도 필수 스프라이트가 누락될 수 있으므로, [검토한 에셋 기준본으로 누락을 검사하는 방법(영문)](SPRITE_BASELINE.md)을 확인하세요.
+
 ## 2. 설치하고 내 프로젝트 확인하기
 
 ```sh
